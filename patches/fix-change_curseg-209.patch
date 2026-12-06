@@ -1,0 +1,21 @@
+diff --git a/fs/f2fs/segment.c b/fs/f2fs/segment.c
+--- a/fs/f2fs/segment.c
++++ b/fs/f2fs/segment.c
+@@ -3890,7 +3890,7 @@
+ 	/* change the current segment */
+ 	if (segno != curseg->segno) {
+ 		curseg->next_segno = segno;
+-		change_curseg(sbi, type, true);
++		change_curseg(sbi, type);
+ 	}
+ 
+ 	curseg->next_blkoff = GET_BLKOFF_FROM_SEG0(sbi, blkaddr);
+@@ -3899,7 +3899,7 @@
+ 	/* restore current segment */
+ 	if (old_cursegno != curseg->segno) {
+ 		curseg->next_segno = old_cursegno;
+-		change_curseg(sbi, type, true);
++		change_curseg(sbi, type);
+ 	}
+ 	curseg->next_blkoff = old_blkoff;
+ 
