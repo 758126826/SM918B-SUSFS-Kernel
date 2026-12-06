@@ -1,39 +1,56 @@
 #!/bin/bash
-# SM918B (SM8550 / dm3q) SUSFS 内核编译脚本
-# 依据：SM8550-SUSFS 内核编译规格 §2-§9
-# 只编 SUSFS，不编 KernelSU / SukiSU；root 由 SukiSU LKM 修补 init_boot 提供。
+# SM918B (SM8550 / dm3q) SUSFS 内核编译脚本 — 方案 A（2026-12-07 改写）
+# 依据：SM8550-SUSFS 内核编译规格 §2-§9，见 VERSION_COMPARE_2026-12-07.md 的决定
 #
-# 用法（两条路共用同一个脚本）：
-#   GitHub Actions:  CI=true JOBS=$(nproc) ./build.sh
-#   本地小机器：     WORKDIR=$PWD/work-local ALLOW_LOW_MEM=1 JOBS=2 ./build.sh
-#                    本地先加 swap 再编，OOM 就停下记日志，不要硬扛。
+# 方案 A：内核里编进 SukiSU builtin 驱动 + SUSFS（不再是旧的“SUSFS-only、不编 KSU”）。
+#   驱动：SukiSU-Nova builtin 分支，提交 4bec532dd447e2852aa8932afa768255350c103a（2026-11-16）
+#   为什么不用 main/HEAD：HEAD 的 kernel/Kconfig 里没有 CONFIG_KSU_SUSFS，10_enable 补丁打不上（10 个文件失败）；
+#   builtin 分支自带完整的 KSU_SUSFS 菜单，符号与 susfs4ksu v2.4.0 完全一致，PR #1072 在它上面干净打上。
+#   41100 没找到固定提交（见 VERSION_COMPARE 第 1 节），不要伪造。
+#
+# 用法（一次只编一个版本，workflow 用 matrix 分两个 job 跑）：
+#   GitHub Actions:  CI=true JOBS=4 KERNEL_VERSION=209 ./build.sh
+#   GitHub Actions:  CI=true JOBS=4 KERNEL_VERSION=189 ./build.sh
+#   本地小机器：     WORKDIR=$PWD/work-local ALLOW_LOW_MEM=1 JOBS=2 KERNEL_VERSION=209 ./build.sh
 # 本脚本不等人输入：内存不足时直接失败退出，不会卡在 read 等 yes。
 #
 # 已验证的关键值（见 VERIFIED_FACTS.md）：
-#   内核 tag 5.15.189（分支 android13-5.15 的 HEAD 是 5.15.209，绝不能直接用分支）
-#   DEFCONFIG=gki_defconfig，CLANG_VERSION=r450784e
-#   SUSFS 在 GitLab：https://gitlab.com/simonpunk/susfs4ksu.git，分支 gki-android13-5.15
-#   补丁：kernel_patches/50_add_susfs_in_gki-android13-5.15.patch
+#   189：tag 5.15.189，提交 b1a4115e980ab9f47b2ad4290e8ffbc2ab4e95f7；50_add 补丁在 189 上 4 个文件打不上（M4，未解决）
+#   209：分支 android13-5.15 HEAD，提交 29d38a6a77fd7a938289204e4f106cd372dbc7ea；50_add 补丁在 209 上通过
+#   DEFCONFIG=gki_defconfig，CLANG_VERSION（内核树声明）=r450784e；实际工具链可用 clang-r547379（clang 20.0.0）
+#   SUSFS 在 GitLab：https://gitlab.com/simonpunk/susfs4ksu.git，分支 gki-android13-5.15，提交 b6cd638
+#   补丁：kernel_patches/50_add_susfs_in_gki-android13-5.15.patch；PR #1072 在 patches/1072-sucompat-static-key.patch
 set -eu
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 WORKDIR="${WORKDIR:-$ROOT/work}"
 JOBS="${JOBS:-2}"
+KERNEL_VERSION="${KERNEL_VERSION:-209}"
 KERNEL_REPO="https://github.com/samsung-sm8550/kernel_samsung_sm8550-common"
-KERNEL_TAG="5.15.189"
-KERNEL_TAG_COMMIT="b1a4115e980ab9f47b2ad4290e8ffbc2ab4e95f7"
 EXPECTED_DEFCONFIG="gki_defconfig"
 EXPECTED_CLANG="r450784e"
 SUSFS_REPO="https://gitlab.com/simonpunk/susfs4ksu.git"
 SUSFS_BRANCH="gki-android13-5.15"
 SUSFS_COMMIT="b6cd638ad7f6580bbd8772ce23c015137f4dc655"
 SUSFS_PATCH="kernel_patches/50_add_susfs_in_gki-android13-5.15.patch"
+SUKISU_REPO="https://github.com/SukiSU-Nova/SukiSU-Nova.git"
+SUKISU_BRANCH="builtin"
+SUKISU_COMMIT="4bec532dd447e2852aa8932afa768255350c103a"
+PR1072_PATCH="$ROOT/patches/1072-sucompat-static-key.patch"
 DEFCONFIG="${DEFCONFIG:-$EXPECTED_DEFCONFIG}"
+
+case "$KERNEL_VERSION" in
+  189) EXPECTED_SUBLEVEL=189; KERNEL_REF="5.15.189"; KERNEL_REF_COMMIT="b1a4115e980ab9f47b2ad4290e8ffbc2ab4e95f7" ;;
+  209) EXPECTED_SUBLEVEL=209; KERNEL_REF="android13-5.15"; KERNEL_REF_COMMIT="29d38a6a77fd7a938289204e4f106cd372dbc7ea" ;;
+  *) echo "FAIL: KERNEL_VERSION 只能是 189 或 209（实际 $KERNEL_VERSION）"; exit 1 ;;
+esac
+VER_TAG="5.15.$KERNEL_VERSION"
+SRC_DIR="kernel_sm8550-$KERNEL_VERSION"
 
 mkdir -p "$WORKDIR"
 cd "$WORKDIR"
 
-echo "== 环境 =="
+echo "== 环境：编 5.15.$KERNEL_VERSION，方案 A（builtin 4bec532 + SUSFS v2.4.0） =="
 nproc; free -h; df -h .
 MEM_GB=$(free -g | awk '/^Mem:/{print $2}')
 if [ "${CI:-}" != "true" ] && [ "$MEM_GB" -lt 16 ] && [ "${ALLOW_LOW_MEM:-}" != "1" ]; then
@@ -41,33 +58,42 @@ if [ "${CI:-}" != "true" ] && [ "$MEM_GB" -lt 16 ] && [ "${ALLOW_LOW_MEM:-}" != 
   echo "本地要继续请先加 swap，并用 ALLOW_LOW_MEM=1 JOBS=2 ./build.sh，且接受链接可能 OOM。"
   exit 1
 fi
-if [ "${CI:-}" = "true" ]; then
-  echo "CI 模式：不做交互确认，直接跑。"
-fi
-echo "JOBS=$JOBS WORKDIR=$WORKDIR"
+echo "JOBS=$JOBS WORKDIR=$WORKDIR KERNEL_VERSION=$KERNEL_VERSION"
 
-# ---------- 1. 拉源码：用 tag，不用分支 HEAD（规格 §2.2，见 VERIFIED_FACTS.md） ----------
-if [ ! -d kernel_sm8550 ]; then
-  git clone --depth 1 --branch "$KERNEL_TAG" "$KERNEL_REPO" kernel_sm8550
+# ---------- 1. 拉源码：189 用 tag，209 用分支 HEAD 提交（规格 §2.2） ----------
+if [ ! -d "$SRC_DIR" ]; then
+  git clone --depth 1 --branch "$KERNEL_REF" "$KERNEL_REPO" "$SRC_DIR"
 fi
-cd kernel_sm8550
-echo "== 基线校验：必须是 5.15.189 =="
+cd "$SRC_DIR"
+echo "== 基线校验：必须是 5.15.$KERNEL_VERSION =="
 grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION)' Makefile
 SUBLEVEL=$(grep '^SUBLEVEL' Makefile | awk '{print $3}')
-[ "$SUBLEVEL" = "189" ] || { echo "FAIL: SUBLEVEL 不是 189（实际 $SUBLEVEL），停止"; exit 1; }
-git rev-parse HEAD | tee "$WORKDIR/kernel_commit.txt"
+[ "$SUBLEVEL" = "$EXPECTED_SUBLEVEL" ] || { echo "FAIL: SUBLEVEL 不是 $EXPECTED_SUBLEVEL（实际 $SUBLEVEL），停止"; exit 1; }
+git rev-parse HEAD | tee "$WORKDIR/kernel_commit-$KERNEL_VERSION.txt"
+git rev-parse HEAD | grep -q "^${KERNEL_REF_COMMIT:0:8}" || echo "警告：内核提交与记录 $KERNEL_REF_COMMIT 不一致，以上面 git log 为准"
 
 echo "== 仓库结构确认（规格 §2.3） =="
 ls build.config.gki build.config.common build.config.constants
 ls "arch/arm64/configs/$DEFCONFIG" || { echo "FAIL: 找不到 defconfig $DEFCONFIG"; exit 1; }
-# DEFCONFIG / CLANG_VERSION 以 tag 上的文件为准，与期望值不一致就停下
 ACTUAL_DEFCONFIG=$(grep '^DEFCONFIG=' build.config.gki | cut -d= -f2)
 [ "$ACTUAL_DEFCONFIG" = "$EXPECTED_DEFCONFIG" ] || { echo "FAIL: DEFCONFIG 变了：期望 $EXPECTED_DEFCONFIG，实际 $ACTUAL_DEFCONFIG"; exit 1; }
 ACTUAL_CLANG=$(grep '^CLANG_VERSION=' build.config.constants | cut -d= -f2)
 [ "$ACTUAL_CLANG" = "$EXPECTED_CLANG" ] || { echo "FAIL: CLANG_VERSION 变了：期望 $EXPECTED_CLANG，实际 $ACTUAL_CLANG"; exit 1; }
-echo "DEFCONFIG=$ACTUAL_DEFCONFIG CLANG_VERSION=$ACTUAL_CLANG"
+echo "DEFCONFIG=$ACTUAL_DEFCONFIG CLANG_VERSION（内核树声明）=$ACTUAL_CLANG"
 
-# ---------- 2. 拉 SUSFS 补丁并核对（规格 §2.4 / §3.1） ----------
+# ---------- 2. 拉 SukiSU builtin 驱动（方案 A，不跑 setup.sh：它要去已死的 zako 镜像拉代码） ----------
+cd "$WORKDIR"
+if [ ! -d sukisu-nova ]; then
+  git clone --depth 1 --branch "$SUKISU_BRANCH" "$SUKISU_REPO" sukisu-nova
+fi
+cd sukisu-nova
+git rev-parse HEAD | tee "$WORKDIR/sukisu_commit.txt"
+git rev-parse HEAD | grep -q "^${SUKISU_COMMIT:0:8}" || { echo "FAIL: SukiSU builtin 提交不是 $SUKISU_COMMIT"; exit 1; }
+grep -q "config KSU_SUSFS" kernel/Kconfig || { echo "FAIL: builtin 驱动的 kernel/Kconfig 里没有 KSU_SUSFS，驱动不对，停止"; exit 1; }
+grep -q "config KSU_SUSFS_SUS_MAP$" kernel/Kconfig || { echo "FAIL: 驱动里没有 SUS_MAP 符号（应为 SUS_MAP，不是 SUS_MAPS），停止"; exit 1; }
+echo "SukiSU builtin 驱动核对通过：有 KSU_SUSFS 菜单"
+
+# ---------- 3. 拉 SUSFS 补丁并核对（规格 §2.4 / §3.1） ----------
 cd "$WORKDIR"
 if [ ! -d susfs4ksu ]; then
   git clone --depth 1 --branch "$SUSFS_BRANCH" "$SUSFS_REPO" susfs4ksu
@@ -76,13 +102,17 @@ cd susfs4ksu
 git log -1 --format='%H %cd %s' | tee "$WORKDIR/susfs_version.txt"
 git rev-parse HEAD | grep -q "^$SUSFS_COMMIT" || echo "警告：SUSFS 提交与记录 $SUSFS_COMMIT 不一致，以上面 git log 为准，继续前请核对"
 [ -f "$SUSFS_PATCH" ] || { echo "FAIL: 找不到补丁 $SUSFS_PATCH"; exit 1; }
+[ -f kernel_patches/fs/susfs.c ] && [ -f kernel_patches/include/linux/susfs.h ] && [ -f kernel_patches/include/linux/susfs_def.h ] \
+  || { echo "FAIL: susfs.c / susfs.h / susfs_def.h 有缺失"; exit 1; }
+grep -q 'SUSFS_VERSION "v2.4.0"' kernel_patches/include/linux/susfs.h || echo "警告：SUSFS 版本不是 v2.4.0，以 susfs.h 为准"
 wc -l "$SUSFS_PATCH"
 grep -E '^(\+\+\+|---) ' "$SUSFS_PATCH" | sed 's/^[+-]\{3\} //' | sort -u | tee "$WORKDIR/susfs_patch_files.txt"
-cd "$WORKDIR/kernel_sm8550"
+[ -f "$PR1072_PATCH" ] || { echo "FAIL: 找不到 PR #1072 补丁 $PR1072_PATCH"; exit 1; }
 
-# ---------- 3. 工具链（规格 §2.5） ----------
-# clang 由 workflow 负责拉好并把 CLANG_BIN 指到 clang-r450784e/bin；
-# 本地跑时请先把同一版本 clang 放到 $CLANG_BIN 或 PATH 里。
+# ---------- 4. 工具链（规格 §2.5） ----------
+# clang 由 workflow 负责拉好并把 CLANG_BIN 指到 clang bin 目录；
+# 本地跑时请先把 clang-r547379（clang 20.0.0）放到 $CLANG_BIN 或 PATH 里。
+# 注意：AOSP HEAD 已没有 clang-r450784e，内核树声明的 r450784e 只作核对用，实际用 r547379。
 export ARCH=arm64
 export SUBARCH=arm64
 export LLVM=1
@@ -90,124 +120,187 @@ export LLVM_IAS=1
 if [ -n "${CLANG_BIN:-}" ]; then
   export PATH="$CLANG_BIN:$PATH"
 fi
-clang --version | head -1
+clang --version | head -1 | tee "$WORKDIR/clang_version.txt"
 ld.lld --version | head -1
 command -v llvm-objcopy llvm-nm aarch64-linux-gnu-gcc || echo "警告：llvm-objcopy/llvm-nm/aarch64-linux-gnu-gcc 有缺失，继续前请补齐"
 
-# ---------- 4. 打补丁（规格 §3.2），每版干净树重打（规格 §5.4） ----------
+cd "$WORKDIR/$SRC_DIR"
+
+# ---------- 5. 集成驱动 + 打补丁（顺序不能乱，见 VERSION_COMPARE 第 5 节） ----------
+integrate_sukisu() {
+  echo "== 集成 SukiSU builtin 驱动 =="
+  [ -d drivers ] || { echo "FAIL: 内核树里没有 drivers/ 目录，集成方式不对，停止"; exit 1; }
+  [ -f drivers/Makefile ] && [ -f drivers/Kconfig ] || { echo "FAIL: drivers/Makefile 或 drivers/Kconfig 缺失，停止"; exit 1; }
+  rm -rf drivers/kernelsu
+  cp -a "$WORKDIR/sukisu-nova/kernel" drivers/kernelsu
+  grep -q "kernelsu" drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+  grep -q "drivers/kernelsu/Kconfig" drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+  grep -q "source \"drivers/kernelsu/Kconfig\"" drivers/Kconfig || { echo "FAIL: drivers/Kconfig 没接上 kernelsu/Kconfig"; exit 1; }
+  echo "驱动已集成到 drivers/kernelsu"
+}
+copy_susfs_files() {
+  echo "== 复制 susfs.c / susfs.h / susfs_def.h 进内核树 =="
+  cp "$WORKDIR/susfs4ksu/kernel_patches/fs/susfs.c" fs/susfs.c
+  cp "$WORKDIR/susfs4ksu/kernel_patches/include/linux/susfs.h" include/linux/susfs.h
+  cp "$WORKDIR/susfs4ksu/kernel_patches/include/linux/susfs_def.h" include/linux/susfs_def.h
+  [ -f fs/susfs.c ] && [ -f include/linux/susfs.h ] && [ -f include/linux/susfs_def.h ] || { echo "FAIL: 复制 susfs 文件失败"; exit 1; }
+}
 apply_patch() {
-  git apply --check -v "$WORKDIR/susfs4ksu/$SUSFS_PATCH"
-  git apply --stat "$WORKDIR/susfs4ksu/$SUSFS_PATCH" | tee "$WORKDIR/susfs_apply_stat.txt"
+  echo "== 打 50_add SUSFS 补丁（M4：189 上会失败，209 上通过） =="
+  git apply --check -v "$WORKDIR/susfs4ksu/$SUSFS_PATCH" || { echo "FAIL: 50_add 补丁 git apply --check 没过（189 上已知 4 个文件失败，见 M4），停止"; exit 1; }
+  git apply --stat "$WORKDIR/susfs4ksu/$SUSFS_PATCH" | tee "$WORKDIR/susfs_apply_stat-$KERNEL_VERSION.txt"
   git apply -v "$WORKDIR/susfs4ksu/$SUSFS_PATCH"
+  echo "== 打 PR #1072 补丁（su_compat 静态键，修复 #1071） =="
+  (cd drivers/kernelsu && git apply --check -v "$PR1072_PATCH") || { echo "FAIL: PR #1072 补丁在 builtin 驱动上打不上，停止"; exit 1; }
+  (cd drivers/kernelsu && git apply -v "$PR1072_PATCH")
   REJ=$(find . -name '*.rej' -o -name '*.orig' | wc -l)
   [ "$REJ" = "0" ] || { echo "FAIL: 有 $REJ 个 .rej/.orig 残留"; exit 1; }
-  echo "== SUSFS Kconfig 符号（打完补丁后，以 fs/Kconfig 为准） =="
-  grep -n "config KSU_SUSFS" fs/Kconfig | tee "$WORKDIR/susfs_kconfig.txt" || echo "警告：fs/Kconfig 里没找到 config KSU_SUSFS，请核对补丁结构"
-  grep -c "CONFIG_KSU_SUSFS" fs/Kconfig || true
+  echo "== SUSFS Kconfig 符号（以驱动 kernel/Kconfig 为准） =="
+  grep -n "config KSU_SUSFS" drivers/kernelsu/Kconfig | tee "$WORKDIR/susfs_kconfig-$KERNEL_VERSION.txt"
 }
 reset_tree() {
   git clean -xdf
   git reset --hard HEAD
-  git checkout -- arch/arm64/configs/"$DEFCONFIG" 2>/dev/null || true
+  git checkout -- "arch/arm64/configs/$DEFCONFIG" 2>/dev/null || true
+  integrate_sukisu
+  copy_susfs_files
   apply_patch
 }
 # 初始：把干净源码提交一次，方便每版 reset
 git init -q 2>/dev/null || true
 git add -A 2>/dev/null || true
-git commit -qm "baseline 5.15.189" 2>/dev/null || true
+git commit -qm "baseline $VER_TAG" 2>/dev/null || true
+integrate_sukisu
+copy_susfs_files
 apply_patch
 
-# ---------- 5. 配置（规格 §3.4 / §4.1 / §7） ----------
+# ---------- 6. 配置（规格 §3.4 / §4.1 / §7，符号表以 builtin + susfs4ksu v2.4.0 为准，M2） ----------
 CFG="arch/arm64/configs/$DEFCONFIG"
 enable_susfs_base() {
+  # 真实符号（11 个）：SUS_MAP 不是 SUS_MAPS；没有 SUS_OVERLAYFS / SUS_SU / AUTO_ADD_*（M2）
+  ./scripts/config --file "$CFG" --enable KSU || { echo "FAIL: 开不了 CONFIG_KSU"; exit 1; }
   for s in KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
-           KSU_SUSFS_SUS_MAPS KSU_SUSFS_SUS_OVERLAYFS KSU_SUSFS_OPEN_REDIRECT \
-           KSU_SUSFS_SUS_SU KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
-           KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_SPOOF_UNAME; do
-    ./scripts/config --file "$CFG" --enable "$s" || echo "跳过符号 $s（补丁里没有，以 fs/Kconfig 为准）"
+           KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+           KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT \
+           KSU_SUSFS_SUS_MAP KSU_SUSFS_PRIORITY_UID_FILTER; do
+    ./scripts/config --file "$CFG" --enable "$s" || { echo "FAIL: 开不了符号 $s（驱动/补丁里没有），停止"; exit 1; }
   done
   ./scripts/config --file "$CFG" --disable KSU_SUSFS_ENABLE_LOG || true
-}
-enable_susfs_auto_mount() {
-  for s in KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT; do
-    ./scripts/config --file "$CFG" --enable "$s" || echo "跳过符号 $s"
-  done
+  # M5：K1 也关 MODULE_SIG_FORCE，否则 SukiSU LKM 加载失败、root 起不来
+  ./scripts/config --file "$CFG" --disable MODULE_SIG_FORCE || true
 }
 apply_tuning_k2() {
-  # 规格 §7 T0/T1：只改建议项，不改 HZ/抢占/BTI/SELinux/三星 SEC_*/KNOX_*，不改调度器不限频
+  # 规格 §7 + 用户 2026-12-07 00:36 要求：省电只做白名单里的项。
+  # 关调试日志/调试开销，空闲少唤醒；不动 HZ、抢占、BTI、SELinux、governor、限频；PSI 留着。
+  # 不动三星：CONFIG_SEC_* / CONFIG_SAMSUNG_* / CONFIG_KNOX_* 一个都不碰（由 guard_samsung_config 机器验）。
+  # 不动三星应用依赖的唤醒、验证、同步通道，不制造重试循环；常用功能（电话/短信/微信/相机/指纹/支付/定位/通知）优先于省电。
   ./scripts/config --file "$CFG" --disable SLUB_DEBUG || true
   ./scripts/config --file "$CFG" --disable SCHED_DEBUG || true
   ./scripts/config --file "$CFG" --disable DEBUG_KERNEL || true
   ./scripts/config --file "$CFG" --enable IKCONFIG || true
   ./scripts/config --file "$CFG" --enable IKCONFIG_PROC || true
-  ./scripts/config --file "$CFG" --disable MODULE_SIG_FORCE || true
-  enable_susfs_auto_mount
+  ./scripts/config --file "$CFG" --enable NO_HZ_IDLE || true
+  ./scripts/config --file "$CFG" --enable WQ_POWER_EFFICIENT_DEFAULT || true
 }
 set_version_string() {
   ./scripts/config --file "$CFG" --set-str LOCALVERSION "-android13"
   ./scripts/config --file "$CFG" --disable LOCALVERSION_AUTO
+}
+# K2 守卫：三星配置和受保护配置在 K1→K2 间必须 0 改动，改了就停（用户 00:36 要求）
+guard_k2_config() {
+  local base="$1" new="$2"
+  echo "== K2 守卫：三星配置 + 受保护配置必须 0 改动 =="
+  for p in CONFIG_SEC_ CONFIG_SAMSUNG_ CONFIG_KNOX_; do
+    if ! diff <(grep "^$p" "$base" | sort) <(grep "^$p" "$new" | sort) >/dev/null; then
+      echo "FAIL: $p 在 K1→K2 间变了（三星配置不许动），停止"; diff <(grep "^$p" "$base" | sort) <(grep "^$p" "$new" | sort) | head -20; exit 1
+    fi
+  done
+  for s in CONFIG_HZ CONFIG_PREEMPT CONFIG_ARM64_BTI_KERNEL CONFIG_SECURITY_SELINUX CONFIG_PSI CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL; do
+    a=$(grep "^$s=" "$base" || echo "$s=missing"); b=$(grep "^$s=" "$new" || echo "$s=missing")
+    [ "$a" = "$b" ] || { echo "FAIL: 受保护符号 $s 变了（$a → $b），停止"; exit 1; }
+  done
+  echo "K2 守卫通过：三星配置、HZ/抢占/BTI/SELinux/PSI/governor 都没动"
 }
 export KBUILD_BUILD_VERSION=1
 export KBUILD_BUILD_TIMESTAMP="Mon Jan 5 06:08:27 UTC 2026"
 
 build_one() {
   local tag="$1"
-  echo "===== 编 $tag ====="
+  echo "===== 编 $tag（5.15.$KERNEL_VERSION） ====="
   make ARCH=arm64 O="out-$tag" "$DEFCONFIG" -j"$JOBS"
-  echo "== $tag .config 检查 =="
+  echo "== $tag .config 检查（方案 A） =="
   grep "CONFIG_KSU_SUSFS" "out-$tag/.config" || true
-  grep -q "CONFIG_KSU=y" "out-$tag/.config" && { echo "FAIL: $tag 里出现了 CONFIG_KSU，违反只编 SUSFS 的约束"; exit 1; }
-  make ARCH=arm64 O="out-$tag" -j"$JOBS" 2>&1 | tee "$WORKDIR/build-$tag.log"
-  cp "out-$tag/.config" "$WORKDIR/config-$tag.txt"
-  cp "out-$tag/arch/arm64/boot/Image" "$WORKDIR/Image-$tag"
-  echo "== $tag 自检（规格 §9） =="
-  file "$WORKDIR/Image-$tag"
-  strings "$WORKDIR/Image-$tag" | grep -m3 -E '5\.15\.189'
+  grep -q "CONFIG_KSU=y" "out-$tag/.config" || { echo "FAIL: $tag 里没有 CONFIG_KSU，方案 A 要求编进 KSU"; exit 1; }
+  grep -q "CONFIG_KSU_SUSFS=y" "out-$tag/.config" || { echo "FAIL: $tag 里没有 CONFIG_KSU_SUSFS=y"; exit 1; }
+  grep -q "CONFIG_MODULE_SIG_FORCE=y" "out-$tag/.config" && { echo "FAIL: $tag 里 MODULE_SIG_FORCE 还是 y（M5）"; exit 1; }
+  make ARCH=arm64 O="out-$tag" -j"$JOBS" 2>&1 | tee "$WORKDIR/build-$tag-$KERNEL_VERSION.log"
+  cp "out-$tag/.config" "$WORKDIR/config-$tag-$KERNEL_VERSION.txt"
+  cp "out-$tag/arch/arm64/boot/Image" "$WORKDIR/Image-$tag-$KERNEL_VERSION"
+  echo "== $tag 自检（规格 §9，方案 A 版） =="
+  file "$WORKDIR/Image-$tag-$KERNEL_VERSION"
+  strings "$WORKDIR/Image-$tag-$KERNEL_VERSION" | grep -m3 -E "5\.15\.$KERNEL_VERSION"
   nm "out-$tag/vmlinux" | grep -i susfs | head -20
-  if nm "out-$tag/vmlinux" | grep -qi ' ksu_handle_\| kernelsu_'; then echo "FAIL: $tag 编进了 KSU"; exit 1; fi
-  nm "out-$tag/vmlinux" | grep -q 'susfs' || { echo "FAIL: $tag 无 SUSFS"; exit 1; }
-  strings "$WORKDIR/Image-$tag" | grep -q '5.15.189-android13' || { echo "FAIL: $tag 版本串不对"; exit 1; }
+  nm "out-$tag/vmlinux" | grep -q 'susfs' || { echo "FAIL: $tag 无 SUSFS 符号"; exit 1; }
+  nm "out-$tag/vmlinux" | grep -qi ' ksu_' || { echo "FAIL: $tag 无 KSU 符号（方案 A 要求编进 KSU）"; exit 1; }
+  strings "$WORKDIR/Image-$tag-$KERNEL_VERSION" | grep -q "5.15.$KERNEL_VERSION-android13" || { echo "FAIL: $tag 版本串不对，应为 5.15.$KERNEL_VERSION-android13"; exit 1; }
   echo "OK: $tag 自检通过"
 }
 
-# K1：原包 + SUSFS
+# K1：原包 + builtin 驱动 + SUSFS（M5 已关 MODULE_SIG_FORCE）
 enable_susfs_base
 set_version_string
-build_one k1
+build_one "k1-$KERNEL_VERSION"
 
-# K2：干净树重打，再做调优
+# BUILD_SCOPE=k1 时只编 K1（workflow 先跑 K1，验过再跑 K2/K3）；默认 all 全编
+if [ "${BUILD_SCOPE:-all}" = "all" ]; then
+# K2：干净树重打，再做 §7 调优（白名单，见 apply_tuning_k2）
 reset_tree
 enable_susfs_base
 set_version_string
 apply_tuning_k2
-build_one k2
+build_one "k2-$KERNEL_VERSION"
+guard_k2_config "$WORKDIR/config-k1-$KERNEL_VERSION.txt" "$WORKDIR/config-k2-$KERNEL_VERSION.txt"
 
 # K3：干净树重打，与 K2 同配置，差异在打包时加 service.d 脚本
 reset_tree
 enable_susfs_base
 set_version_string
 apply_tuning_k2
-build_one k3
+build_one "k3-$KERNEL_VERSION"
+guard_k2_config "$WORKDIR/config-k1-$KERNEL_VERSION.txt" "$WORKDIR/config-k3-$KERNEL_VERSION.txt"
+fi
 
-# ---------- 6. 打包（规格 §8） ----------
+# ---------- 7. 打包（规格 §8，M7/M8） ----------
 cd "$WORKDIR"
 if [ ! -d anykernel3 ]; then
   git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git anykernel3
   (cd anykernel3 && rm -rf .git .github README.md)
 fi
 cp "$ROOT/anykernel.sh" anykernel3/anykernel.sh
-# pack.sh 在仓库根目录，期望当前目录有 anykernel3/；用绝对路径调用
-for tag in k1 k2 k3; do
-  (cd "$WORKDIR" && ROOT="$ROOT" sh "$ROOT/pack.sh" "Image-$tag" "SM918B-SUSFS-K${tag#k}-5.15.189-android13.zip")
+if [ "${BUILD_SCOPE:-all}" = "k1" ]; then
+  TAGS="k1"
+else
+  TAGS="k1 k2 k3"
+fi
+for tag in $TAGS; do
+  (cd "$WORKDIR" && ROOT="$ROOT" sh "$ROOT/pack.sh" "Image-$tag-$KERNEL_VERSION" "SM918B-SUSFS-K${tag#k}-5.15.$KERNEL_VERSION-android13.zip")
   if [ "$tag" = "k3" ]; then
-    # K3 额外把开机脚本放进 zip 根目录，方便刷完取用（规格 §6）
-    (cd "$WORKDIR" && zip -j "SM918B-SUSFS-K3-5.15.189-android13.zip" "$ROOT/service.d/susfs_uname_fixed.sh")
+    # K3：把开机脚本放进 zip 的 service.d/ 里，anykernel.sh 刷机时会装到 /data/adb/service.d/ 并设 0755（M7）
+    (cd "$WORKDIR" && mkdir -p pkg-k3/service.d && cp "$ROOT/service.d/susfs_uname_fixed.sh" pkg-k3/service.d/ && cd pkg-k3 && zip -r "../SM918B-SUSFS-K3-5.15.$KERNEL_VERSION-android13.zip" service.d && cd .. && rm -rf pkg-k3)
+    # M7 自检：K3 zip 里必须有 service.d 脚本，且 anykernel.sh 里必须有安装函数
+    unzip -l "SM918B-SUSFS-K3-5.15.$KERNEL_VERSION-android13.zip" | grep -q "service.d/susfs_uname_fixed.sh" || { echo "FAIL: K3 zip 里没有 service.d/susfs_uname_fixed.sh"; exit 1; }
+    grep -q "install_service_d" "$ROOT/anykernel.sh" || { echo "FAIL: anykernel.sh 里没有 install_service_d"; exit 1; }
   fi
 done
 
-echo "== config 差异检查（规格 §1.3 第4条） =="
-diff -u config-k1.txt config-k2.txt || true
-diff -u config-k2.txt config-k3.txt || true
-(cd "$WORKDIR" && sha256sum SM918B-SUSFS-K*.zip Image-k1 Image-k2 Image-k3 > SHA256SUMS)
+echo "== config 差异检查（规格 §1.3 第4条：K1→K2 只能是 §7 符号） =="
+if [ "${BUILD_SCOPE:-all}" = "all" ]; then
+diff -u "config-k1-$KERNEL_VERSION.txt" "config-k2-$KERNEL_VERSION.txt" || true
+diff -u "config-k2-$KERNEL_VERSION.txt" "config-k3-$KERNEL_VERSION.txt" || true
+(cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K1-5.15.$KERNEL_VERSION-android13.zip" "SM918B-SUSFS-K2-5.15.$KERNEL_VERSION-android13.zip" "SM918B-SUSFS-K3-5.15.$KERNEL_VERSION-android13.zip" "Image-k1-$KERNEL_VERSION" "Image-k2-$KERNEL_VERSION" "Image-k3-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
+ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
+else
+(cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K1-5.15.$KERNEL_VERSION-android13.zip" "Image-k1-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
+ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
+fi
 echo "全部完成。产物在 $WORKDIR"
-ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*.txt "$WORKDIR"/build-*.log "$WORKDIR"/SHA256SUMS
