@@ -44,6 +44,12 @@ PR1072_PATCH="$ROOT/patches/1072-sucompat-static-key.patch"
 SUSFS_PATCH_189="$ROOT/patches/50_add_susfs_in_gki-android13-5.15-189.patch"
 #   209 修复补丁：只改 fs/f2fs/segment.c 两行（去掉三星 SEC 函数里多余的第三个参数 true），只对 209 生效
 FIX209_PATCH="$ROOT/patches/fix-change_curseg-209.patch"
+# Run #4 修复（见 work/RUN4_FIX_2026-12-07.md）：
+#   SUSFS 日志宏缺失补丁：susfs4ksu v2.4.0 的 fs/susfs.c 里，#else 分支（CONFIG_KSU_SUSFS_ENABLE_LOG 关时）
+#   只把 SUSFS_LOGI / SUSFS_LOGE 定义成空操作，漏了 SUSFS_LOGI_RL / SUSFS_LOGE_RL；
+#   但第 82、153 行调用了 SUSFS_LOGI_RL，-Werror 下编译报未声明而失败。补丁把这两个宏也补成空操作。
+#   189/209/227 都用同一个 susfs.c，所以同一个补丁三条线通用。
+FIX_SUSFS_LOG_PATCH="$ROOT/patches/fix-susfs-logi-rl.patch"
 DEFCONFIG="${DEFCONFIG:-$EXPECTED_DEFCONFIG}"
 
 case "$KERNEL_VERSION" in
@@ -171,9 +177,22 @@ apply_patch() {
     git apply --check -v "$FIX209_PATCH" || { echo "FAIL: change_curseg 修复补丁打不上，停止"; exit 1; }
     git apply -v "$FIX209_PATCH"
   fi
+  echo "== 打 SUSFS 日志宏补丁（Run #4：SUSFS_LOGI_RL 未声明） =="
+  [ -f "$FIX_SUSFS_LOG_PATCH" ] || { echo "FAIL: 找不到 SUSFS 日志补丁 $FIX_SUSFS_LOG_PATCH"; exit 1; }
+  git apply --check -v "$FIX_SUSFS_LOG_PATCH" || { echo "FAIL: SUSFS 日志补丁打不上，停止"; exit 1; }
+  git apply -v "$FIX_SUSFS_LOG_PATCH"
+  grep -q "#define SUSFS_LOGI_RL(fmt, ...)" fs/susfs.c || { echo "FAIL: SUSFS 日志补丁打完后 fs/susfs.c 里没有 SUSFS_LOGI_RL 定义"; exit 1; }
+  grep -q "#define SUSFS_LOGE_RL(fmt, ...)" fs/susfs.c || { echo "FAIL: SUSFS 日志补丁打完后 fs/susfs.c 里没有 SUSFS_LOGE_RL 定义"; exit 1; }
   echo "== 打 PR #1072 补丁（su_compat 静态键，修复 #1071） =="
-  (cd drivers/kernelsu && git apply --check -v "$PR1072_PATCH") || { echo "FAIL: PR #1072 补丁在 builtin 驱动上打不上，停止"; exit 1; }
-  (cd drivers/kernelsu && git apply -v "$PR1072_PATCH")
+  # Run #4 的教训：旧写法在 drivers/kernelsu 子目录里跑 git apply，补丁路径是 a/kernel/feature/...，
+  # 子目录里根本没有 kernel/ 这一层，git apply 只报 "Skipped patch"、退出码还是 0，--check 会误判为通过。
+  # 新写法从内核树根跑：-p2 把 a/kernel/ 两层都去掉（剩 feature/sucompat.c），
+  # --directory=drivers/kernelsu 再把它接到 drivers/kernelsu/ 下面，路径正好对上。
+  # 打完必须 grep 断言，不能只信退出码。
+  git apply --check -v --directory=drivers/kernelsu -p2 "$PR1072_PATCH" || { echo "FAIL: PR #1072 补丁在 builtin 驱动上打不上，停止"; exit 1; }
+  git apply -v --directory=drivers/kernelsu -p2 "$PR1072_PATCH"
+  grep -q "DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled)" drivers/kernelsu/feature/sucompat.c || { echo "FAIL: PR #1072 打完后 sucompat.c 里没有 DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled)，补丁被跳过了，停止"; exit 1; }
+  grep -q "extern struct static_key_true ksu_su_compat_enabled;" drivers/kernelsu/feature/sucompat.h || { echo "FAIL: PR #1072 打完后 sucompat.h 里没有 static_key_true 声明，补丁被跳过了，停止"; exit 1; }
   REJ=$(find . -name '*.rej' -o -name '*.orig' | wc -l)
   [ "$REJ" = "0" ] || { echo "FAIL: 有 $REJ 个 .rej/.orig 残留"; exit 1; }
   echo "== SUSFS Kconfig 符号（以驱动 kernel/Kconfig 为准） =="
@@ -224,8 +243,23 @@ apply_tuning_k2() {
   ./scripts/config --file "$CFG" --enable WQ_POWER_EFFICIENT_DEFAULT || true
 }
 set_version_string() {
-  ./scripts/config --file "$CFG" --set-str LOCALVERSION "-android13"
+  # 用户 2026-12-07 07:21 要求：所有内核的版本信息都改成系统原始内核的信息。
+  #   REL='5.15.178-android13-8-31998796-abS918BXXS8EZA1'
+  #   VER='#1 SMP PREEMPT Mon Jan 5 06:08:27 UTC 2026'
+  # 做法（先核对真实 SUBLEVEL 再改，见 §1 的基线校验；reset_tree 会把 Makefile 还原，
+  # 所以每次编之前都要重新改一遍）：
+  #   Makefile SUBLEVEL 189/209/227 -> 178；LOCALVERSION -> "-android13-8-31998796-abS918BXXS8EZA1"
+  #   KBUILD_BUILD_VERSION=1（下面已导出）对应 VER 里的 #1；
+  #   KBUILD_BUILD_TIMESTAMP="Mon Jan 5 06:08:27 UTC 2026"（下面已导出）对应 VER 的时间戳。
+  # 风险评估：只改版本号字符串本身，5.15.x 内 API 稳定，GKI 代码极少按 SUBLEVEL 分支，
+  # 内核开机不靠自检版本号；反而原厂厂商模块是按 178 的 vermagic 编的，改成 178 更容易加载。
+  # 但不能保证 100% 没影响（例如某处 #if LINUX_VERSION_CODE >= 5.15.200 会被关掉），
+  # 所以必须先刷 K1 验开机，验过再刷 K2/K3。zip 文件名仍带真实底版（189/209），不要搞混。
+  ./scripts/config --file "$CFG" --set-str LOCALVERSION "-android13-8-31998796-abS918BXXS8EZA1"
   ./scripts/config --file "$CFG" --disable LOCALVERSION_AUTO
+  sed -i 's/^SUBLEVEL.*/SUBLEVEL = 178/' Makefile
+  grep -E '^SUBLEVEL' Makefile
+  [ "$(grep '^SUBLEVEL' Makefile | awk '{print $3}')" = "178" ] || { echo "FAIL: SUBLEVEL 没改成 178，停止"; exit 1; }
 }
 # K2 守卫：三星配置和受保护配置在 K1→K2 间必须 0 改动，改了就停（用户 00:36 要求）
 guard_k2_config() {
@@ -263,7 +297,7 @@ build_one() {
   nm "out-$tag/vmlinux" | grep -i susfs | head -20
   nm "out-$tag/vmlinux" | grep -q 'susfs' || { echo "FAIL: $tag 无 SUSFS 符号"; exit 1; }
   nm "out-$tag/vmlinux" | grep -qi ' ksu_' || { echo "FAIL: $tag 无 KSU 符号（方案 A 要求编进 KSU）"; exit 1; }
-  strings "$WORKDIR/Image-$tag-$KERNEL_VERSION" | grep -q "5.15.$KERNEL_VERSION-android13" || { echo "FAIL: $tag 版本串不对，应为 5.15.$KERNEL_VERSION-android13"; exit 1; }
+  strings "$WORKDIR/Image-$tag-$KERNEL_VERSION" | grep -q "5.15.178-android13-8-31998796-abS918BXXS8EZA1" || { echo "FAIL: $tag 版本串不对，应为 5.15.178-android13-8-31998796-abS918BXXS8EZA1"; exit 1; }
   echo "OK: $tag 自检通过"
 }
 

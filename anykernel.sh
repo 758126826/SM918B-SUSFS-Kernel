@@ -3,7 +3,7 @@
 
 ### AnyKernel setup
 properties() { '
-kernel.string=SM-S918B 5.15.x-android13 + SukiSU builtin + SUSFS
+kernel.string=SM-S918B 5.15.178-android13-8-31998796-abS918BXXS8EZA1 + SukiSU builtin + SUSFS
 do.devicecheck=1
 do.modules=0
 do.systemless=1
