@@ -1,0 +1,89 @@
+From d911e85311ee4fe9cae7fd9cb0263c6913b7edbe Mon Sep 17 00:00:00 2001
+From: bsc58 <265445778+bsc58@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 16:36:24 -0500
+Subject: [PATCH] kernel: make ksu_su_compat_enabled a static key when SUSFS is
+ enabled
+
+The SUSFS GKI patch declares ksu_su_compat_enabled as
+`struct static_key_true` in fs/exec.c, fs/open.c and fs/stat.c and tests
+it with static_branch_likely(), matching susfs4ksu's own
+10_enable_susfs_for_ksu.patch. The builtin driver still defines it as a
+bool. The mismatch is invisible to the compiler and the linker, but at
+boot jump_label_init() treats the 1-byte bool as a 16-byte static key and
+writes the jump entries pointer over the 8 bytes that follow it, and the
+su_compat feature switch never flips the branches in the SUSFS hooks.
+
+Define it with DEFINE_STATIC_KEY_TRUE() under CONFIG_KSU_SUSFS and toggle
+it with static_branch_enable()/static_branch_disable(). Builds without
+SUSFS keep the bool.
+
+Fixes #1071
+---
+ kernel/feature/sucompat.c | 20 ++++++++++++++++++++
+ kernel/feature/sucompat.h |  5 +++++
+ 2 files changed, 25 insertions(+)
+
+diff --git a/kernel/feature/sucompat.c b/kernel/feature/sucompat.c
+index f458e5630a..200410f9f9 100644
+--- a/kernel/feature/sucompat.c
++++ b/kernel/feature/sucompat.c
+@@ -1,7 +1,16 @@
+ #define SU_PATH "/system/bin/su"
+ #define SH_PATH "/system/bin/sh"
+ 
++#ifdef CONFIG_KSU_SUSFS
++/*
++ * The SUSFS hooks in fs/exec.c, fs/open.c and fs/stat.c declare this symbol as
++ * `struct static_key_true` and test it with static_branch_likely(), the way
++ * susfs4ksu's own 10_enable_susfs_for_ksu.patch defines it.
++ */
++DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled);
++#else
+ bool ksu_su_compat_enabled __read_mostly = true;
++#endif
+ 
+ static const char su_path[] = SU_PATH;
+ static const char sh_path[] = SH_PATH;
+@@ -9,14 +18,25 @@ static const char ksud_path[] = KSUD_PATH;
+ 
+ static int su_compat_feature_get(u64 *value)
+ {
++#ifdef CONFIG_KSU_SUSFS
++    *value = static_key_enabled(&ksu_su_compat_enabled) ? 1 : 0;
++#else
+     *value = ksu_su_compat_enabled ? 1 : 0;
++#endif
+     return 0;
+ }
+ 
+ static int su_compat_feature_set(u64 value)
+ {
+     bool enable = value != 0;
++#ifdef CONFIG_KSU_SUSFS
++    if (enable)
++        static_branch_enable(&ksu_su_compat_enabled);
++    else
++        static_branch_disable(&ksu_su_compat_enabled);
++#else
+     ksu_su_compat_enabled = enable;
++#endif
+     pr_info("su_compat: set to %d\n", enable);
+     return 0;
+ }
+diff --git a/kernel/feature/sucompat.h b/kernel/feature/sucompat.h
+index 4bc743711e..54ed8b2ca2 100644
+--- a/kernel/feature/sucompat.h
++++ b/kernel/feature/sucompat.h
+@@ -3,7 +3,12 @@
+ #include <asm/ptrace.h>
+ #include <linux/types.h>
+ 
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/jump_label.h>
++extern struct static_key_true ksu_su_compat_enabled;
++#else
+ extern bool ksu_su_compat_enabled;
++#endif
+ 
+ #ifdef CONFIG_KSU_SUSFS
+ int ksu_handle_faccessat(int *dfd, struct filename **filename, int *mode, int *__unused_flags);
