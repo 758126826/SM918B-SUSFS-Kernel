@@ -15,8 +15,10 @@
 # 本脚本不等人输入：内存不足时直接失败退出，不会卡在 read 等 yes。
 #
 # 已验证的关键值（见 VERIFIED_FACTS.md）：
-#   189：tag 5.15.189，提交 b1a4115e980ab9f47b2ad4290e8ffbc2ab4e95f7；50_add 补丁在 189 上 4 个文件打不上（M4，未解决）
-#   209：分支 android13-5.15 HEAD，提交 29d38a6a77fd7a938289204e4f106cd372dbc7ea；50_add 补丁在 209 上通过
+#   189：tag 5.15.189，提交 b1a4115e980ab9f47b2ad4290e8ffbc2ab4e95f7；50_add 补丁用 189 适配版
+#        patches/50_add_susfs_in_gki-android13-5.15-189.patch（M4 已修，见 work/RUN3_FIX_2026-12-07.md）
+#   209：分支 android13-5.15 HEAD，提交 29d38a6a77fd7a938289204e4f106cd372dbc7ea；50_add 补丁原版通过；
+#        另打 patches/fix-change_curseg-209.patch（Run #3 的 f2fs 编译错误，三星 209 树自身的合并错误）
 #   DEFCONFIG=gki_defconfig，CLANG_VERSION（内核树声明）=r450784e；实际工具链可用 clang-r547379（clang 20.0.0）
 #   SUSFS 在 GitLab：https://gitlab.com/simonpunk/susfs4ksu.git，分支 gki-android13-5.15，提交 b6cd638
 #   补丁：kernel_patches/50_add_susfs_in_gki-android13-5.15.patch；PR #1072 在 patches/1072-sucompat-static-key.patch
@@ -37,6 +39,11 @@ SUKISU_REPO="https://github.com/SukiSU-Nova/SukiSU-Nova.git"
 SUKISU_BRANCH="builtin"
 SUKISU_COMMIT="4bec532dd447e2852aa8932afa768255350c103a"
 PR1072_PATCH="$ROOT/patches/1072-sucompat-static-key.patch"
+# Run #3 修复（见 work/RUN3_FIX_2026-12-07.md）：
+#   189 适配补丁：原版 50_add 补丁的 8 个 hunk 按 189 树的三星上下文改过，其余 127 个 hunk 与原版完全一致
+SUSFS_PATCH_189="$ROOT/patches/50_add_susfs_in_gki-android13-5.15-189.patch"
+#   209 修复补丁：只改 fs/f2fs/segment.c 两行（去掉三星 SEC 函数里多余的第三个参数 true），只对 209 生效
+FIX209_PATCH="$ROOT/patches/fix-change_curseg-209.patch"
 DEFCONFIG="${DEFCONFIG:-$EXPECTED_DEFCONFIG}"
 
 case "$KERNEL_VERSION" in
@@ -146,10 +153,24 @@ copy_susfs_files() {
   [ -f fs/susfs.c ] && [ -f include/linux/susfs.h ] && [ -f include/linux/susfs_def.h ] || { echo "FAIL: 复制 susfs 文件失败"; exit 1; }
 }
 apply_patch() {
-  echo "== 打 50_add SUSFS 补丁（M4：189 上会失败，209 上通过） =="
-  git apply --check -v "$WORKDIR/susfs4ksu/$SUSFS_PATCH" || { echo "FAIL: 50_add 补丁 git apply --check 没过（189 上已知 4 个文件失败，见 M4），停止"; exit 1; }
-  git apply --stat "$WORKDIR/susfs4ksu/$SUSFS_PATCH" | tee "$WORKDIR/susfs_apply_stat-$KERNEL_VERSION.txt"
-  git apply -v "$WORKDIR/susfs4ksu/$SUSFS_PATCH"
+  # 选补丁：189 用 189 适配版（M4 已修），209 用原版（见 work/RUN3_FIX_2026-12-07.md）
+  local susfs_patch
+  if [ "$KERNEL_VERSION" = "189" ]; then
+    susfs_patch="$SUSFS_PATCH_189"
+    [ -f "$susfs_patch" ] || { echo "FAIL: 找不到 189 适配补丁 $susfs_patch"; exit 1; }
+  else
+    susfs_patch="$WORKDIR/susfs4ksu/$SUSFS_PATCH"
+  fi
+  echo "== 打 50_add SUSFS 补丁（$KERNEL_VERSION 用 $susfs_patch） =="
+  git apply --check -v "$susfs_patch" || { echo "FAIL: 50_add 补丁 git apply --check 没过，停止"; exit 1; }
+  git apply --stat "$susfs_patch" | tee "$WORKDIR/susfs_apply_stat-$KERNEL_VERSION.txt"
+  git apply -v "$susfs_patch"
+  if [ "$KERNEL_VERSION" = "209" ]; then
+    echo "== 打 209 change_curseg 修复补丁（Run #3 的 f2fs 编译错误） =="
+    [ -f "$FIX209_PATCH" ] || { echo "FAIL: 找不到 209 修复补丁 $FIX209_PATCH"; exit 1; }
+    git apply --check -v "$FIX209_PATCH" || { echo "FAIL: change_curseg 修复补丁打不上，停止"; exit 1; }
+    git apply -v "$FIX209_PATCH"
+  fi
   echo "== 打 PR #1072 补丁（su_compat 静态键，修复 #1071） =="
   (cd drivers/kernelsu && git apply --check -v "$PR1072_PATCH") || { echo "FAIL: PR #1072 补丁在 builtin 驱动上打不上，停止"; exit 1; }
   (cd drivers/kernelsu && git apply -v "$PR1072_PATCH")
