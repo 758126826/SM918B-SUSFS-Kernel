@@ -1,0 +1,109 @@
+# SM918B SUSFS 内核编译 — GitHub Actions（方案 A，2026-12-07 改写）
+# 依据：规格 §2.1 / §5.2，ubuntu-latest 为 4 核 16 GiB，单次约 40-70 分钟
+# 决定见 work/VERSION_COMPARE_2026-12-07.md：驱动用 SukiSU-Nova builtin 分支 4bec532（不是 main/HEAD），
+#   内核 189 和 209 分开编（matrix，M1），先编 K1（BUILD_SCOPE=k1），验过再编 K2/K3。
+#   189 的 50_add 补丁已知 4 个文件打不上（M4），189 job 预计先失败，日志留下来再手工移植；209 先行。
+# 工具链：AOSP HEAD 已没有 clang-r450784e，先试 r450784e，没有就用 r547379（clang 20.0.0，用户现有成品内核用的就是它）。
+name: Build SM918B SUSFS Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: "编哪些：k1 只编 K1，all 编 K1/K2/K3"
+        required: false
+        default: "k1"
+        type: choice
+        options: [k1, all]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [209, 189]
+    env:
+      CI: "true"
+      KERNEL_VERSION: ${{ matrix.version }}
+      DEFCONFIG: "gki_defconfig"
+      CLANG_VERSION: "r450784e"
+      BUILD_SCOPE: ${{ inputs.scope }}
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache flex g++-multilib gcc-multilib \
+            gcc-aarch64-linux-gnu git git-lfs gnupg gperf imagemagick lib32readline-dev lib32z1-dev \
+            libelf-dev liblz4-tool libsdl1.2-dev libssl-dev libxml2 libxml2-utils \
+            lz4 libbz2-dev zlib1g-dev rsync schedtool squashfs-tools xsltproc \
+            zip unzip python3 python3-pip cpio kmod
+
+      - name: Fetch AOSP clang (r450784e, fallback r547379)
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 clang-prebuilt
+          cd clang-prebuilt
+          if git sparse-checkout set "clang-${CLANG_VERSION}" 2>/dev/null && [ -x "clang-${CLANG_VERSION}/bin/clang" ]; then
+            echo "用 clang-${CLANG_VERSION}"
+          else
+            echo "AOSP HEAD 没有 clang-${CLANG_VERSION}，改用 clang-r547379（clang 20.0.0）"
+            git sparse-checkout set "clang-r547379"
+            ls "clang-r547379/bin/clang" || { echo "FAIL: 找不到 clang-r547379/bin/clang"; exit 1; }
+            echo "CLANG_VERSION=r547379" >> "$GITHUB_ENV"
+          fi
+          CLANG_DIR=$(ls -d clang-r*/bin | head -1)
+          echo "CLANG_BIN=$GITHUB_WORKSPACE/clang-prebuilt/$CLANG_DIR" >> "$GITHUB_ENV"
+          "$GITHUB_WORKSPACE/clang-prebuilt/$CLANG_DIR/clang" --version | head -1
+
+      - name: Build K1 (or K1/K2/K3)
+        run: |
+          bash build.sh
+        env:
+          JOBS: "4"
+
+      - name: Verify artifacts exist
+        run: |
+          ls -lh work/
+          test -f "work/SM918B-SUSFS-K1-5.15.${{ matrix.version }}-android13.zip"
+          test -f "work/SHA256SUMS-${{ matrix.version }}"
+          unzip -l "work/SM918B-SUSFS-K1-5.15.${{ matrix.version }}-android13.zip" | grep -E 'anykernel.sh|Image|META-INF'
+          # M6：校验失败即 job 失败，不许 || true
+          sha256sum -c "work/SHA256SUMS-${{ matrix.version }}"
+
+      - name: Upload kernel zips
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SM918B-SUSFS-kernels-5.15.${{ matrix.version }}
+          path: |
+            work/SM918B-SUSFS-K*.zip
+            work/Image-k*-${{ matrix.version }}
+          if-no-files-found: error
+
+      - name: Upload configs and logs
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SM918B-SUSFS-configs-logs-5.15.${{ matrix.version }}
+          path: |
+            work/config-k*-${{ matrix.version }}.txt
+            work/build-k*-${{ matrix.version }}.log
+            work/SHA256SUMS-${{ matrix.version }}
+            work/susfs_version.txt
+            work/susfs_patch_files.txt
+            work/susfs_kconfig-${{ matrix.version }}.txt
+            work/susfs_apply_stat-${{ matrix.version }}.txt
+            work/kernel_commit-${{ matrix.version }}.txt
+            work/sukisu_commit.txt
+            work/clang_version.txt
+          if-no-files-found: warn
