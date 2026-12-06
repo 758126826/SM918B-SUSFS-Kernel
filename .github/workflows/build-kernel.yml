@@ -1,5 +1,8 @@
 # SM918B SUSFS 内核编译 — GitHub Actions（方案 A，2026-12-07 改写）
-# 依据：规格 §2.1 / §5.2，ubuntu-latest 为 4 核 16 GiB，单次约 40-70 分钟
+# 依据：规格 §2.1 / §5.2，ubuntu-22.04 为 4 核 16 GiB，单次约 40-70 分钟
+# 2026-12-07 Run #2 失败教训：ubuntu-latest（24.04）上 gcc-15-aarch64-linux-gnu 与 gcc-multilib 冲突，
+#   且 libssl-dev/libssl3t64、ccache、imagemagick 等依赖不满足，所以固定用 ubuntu-22.04，
+#   并去掉内核编译不需要的 multilib / lib32 包（clang 编 aarch64 内核用不到它们）。
 # 决定见 work/VERSION_COMPARE_2026-12-07.md：驱动用 SukiSU-Nova builtin 分支 4bec532（不是 main/HEAD），
 #   内核 189 和 209 分开编（matrix，M1），先编 K1（BUILD_SCOPE=k1），验过再编 K2/K3。
 #   189 的 50_add 补丁已知 4 个文件打不上（M4），189 job 预计先失败，日志留下来再手工移植；209 先行。
@@ -18,7 +21,7 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 240
     strategy:
       fail-fast: false
@@ -43,9 +46,9 @@ jobs:
       - name: Install deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache flex g++-multilib gcc-multilib \
-            gcc-aarch64-linux-gnu git git-lfs gnupg gperf imagemagick lib32readline-dev lib32z1-dev \
-            libelf-dev libsdl1.2-dev libssl-dev libxml2-dev libxml2-utils \
+          sudo apt-get install -y bc bison build-essential ccache flex \
+            gcc-aarch64-linux-gnu git git-lfs gnupg gperf imagemagick \
+            libelf-dev libsdl1.2-dev libssl-dev libxml2 libxml2-dev libxml2-utils \
             lz4 libbz2-dev zlib1g-dev rsync schedtool squashfs-tools xsltproc \
             zip unzip python3 python3-pip cpio kmod
 
