@@ -89,7 +89,8 @@ jobs:
           test -f "work/SHA256SUMS-${{ matrix.version }}"
           unzip -l "work/SM918B-SUSFS-K1-5.15.${{ matrix.version }}-android13.zip" | grep -E 'anykernel.sh|Image|META-INF'
           # M6：校验失败即 job 失败，不许 || true
-          sha256sum -c "work/SHA256SUMS-${{ matrix.version }}"
+          # SHA256SUMS 里是裸文件名（build.sh 在 work/ 内生成），必须进 work/ 再校验，否则 sha256sum 在仓库根目录找不到文件
+          (cd work && sha256sum -c "SHA256SUMS-${{ matrix.version }}")
 
       - name: Upload kernel zips
         uses: actions/upload-artifact@v4
@@ -186,7 +187,8 @@ jobs:
           test -f "work/SM918B-SUSFS-K1-5.15.227-qlenlen-android13.zip"
           test -f "work/SHA256SUMS-qlenlen-227"
           unzip -l "work/SM918B-SUSFS-K1-5.15.227-qlenlen-android13.zip" | grep -E 'anykernel.sh|Image|META-INF'
-          sha256sum -c "work/SHA256SUMS-qlenlen-227"
+          # SHA256SUMS 里是裸文件名（build-qlenlen.sh 在 work/ 内生成），必须进 work/ 再校验
+          (cd work && sha256sum -c "SHA256SUMS-qlenlen-227")
 
       - name: Upload kernel zips
         uses: actions/upload-artifact@v4
