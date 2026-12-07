@@ -207,6 +207,11 @@ apply_patch() {
   grep -q "extern struct static_key_true ksu_su_compat_enabled;" drivers/kernelsu/feature/sucompat.h || { echo "FAIL: PR #1072 打完后 sucompat.h 里没有 static_key_true 声明，补丁被跳过了，停止"; exit 1; }
   REJ=$(find . -name '*.rej' -o -name '*.orig' | wc -l)
   [ "$REJ" = "0" ] || { echo "FAIL: 有 $REJ 个 .rej/.orig 残留"; exit 1; }
+  echo "== 内嵌配置修复（2026-12-07 验过：三星 kernel/Makefile 把 config_data 写死成树里旧的 gki_defconfig-stock，/proc/config.gz 永远是 5.15.153/clang 14.0.7、没有 KSU；改回上游做法，用真实 .config） =="
+  grep -qF '$(obj)/config_data: arch/arm64/configs/gki_defconfig-stock FORCE' kernel/Makefile || { echo "FAIL: kernel/Makefile 里没找到要改的 config_data 规则"; exit 1; }
+  sed -i 's|arch/arm64/configs/gki_defconfig-stock|$(KCONFIG_CONFIG)|' kernel/Makefile
+  grep -qF '$(obj)/config_data: $(KCONFIG_CONFIG) FORCE' kernel/Makefile || { echo "FAIL: config_data 规则没改回 KCONFIG_CONFIG"; exit 1; }
+  echo "config_data 已改回真实 .config"
   echo "== SUSFS Kconfig 符号（以驱动 kernel/Kconfig 为准） =="
   grep -n "config KSU_SUSFS" drivers/kernelsu/Kconfig | tee "$WORKDIR/susfs_kconfig-$KERNEL_VERSION.txt"
 }
