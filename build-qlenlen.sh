@@ -286,6 +286,9 @@ build_one() {
   make ARCH=arm64 O="out-$tag" -j"$JOBS" 2>&1 | tee "$WORKDIR/build-$tag-qlenlen-227.log"
   cp "out-$tag/.config" "$WORKDIR/config-$tag-qlenlen-227.txt"
   cp "out-$tag/arch/arm64/boot/Image" "$WORKDIR/Image-$tag-qlenlen-227"
+  # 符号 CRC 对照（2026-12-07：为刷前核对 vendor_dlkm 的 .ko 用；Module.symvers 是带 CRC 的符号表，System.map 只有地址没有 CRC）
+  cp "out-$tag/Module.symvers" "$WORKDIR/Module.symvers-$tag-qlenlen-227" 2>/dev/null || echo "WARN: Module.symvers 不存在（本轮无法做 CRC 对照）"
+  cp "out-$tag/System.map" "$WORKDIR/System.map-$tag-qlenlen-227" 2>/dev/null || echo "WARN: System.map 不存在"
   echo "== $tag 自检 =="
   file "$WORKDIR/Image-$tag-qlenlen-227"
   strings "$WORKDIR/Image-$tag-qlenlen-227" | grep -m3 -E "5\.15\.178-android13-8-31998796-abS918BXXS8EZA1" || true
