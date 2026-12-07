@@ -1,0 +1,13 @@
+diff --git a/drivers/irqchip/irq-gic-v3-its.c b/drivers/irqchip/irq-gic-v3-its.c
+index d69d17657..d86a633fb 100644
+--- a/drivers/irqchip/irq-gic-v3-its.c
++++ b/drivers/irqchip/irq-gic-v3-its.c
+@@ -3405,6 +3405,8 @@ static bool its_alloc_table_entry(struct its_node *its,
+ 
+ 	/* Allocate memory for 2nd level table */
+ 	if (!table[idx]) {
++		void *l2addr;
++
+ 		page = its_alloc_pages_node(its->numa_node, GFP_KERNEL | __GFP_ZERO,
+ 					    get_order(baser->psz));
+ 		if (!page)
