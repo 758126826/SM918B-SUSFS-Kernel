@@ -437,7 +437,10 @@ patch_kp() {
   [ -x "$kpdir/tools/build/kptools" ] || { echo "FAIL: 编完找不到 $kpdir/tools/build/kptools，停止"; exit 1; }
   cp "$kpdir/tools/build/kptools" "$WORKDIR/kptools-linux"
   echo "== K2P：编 kpimg-linux（ARM64 交叉工具链） =="
-  (cd "$kpdir/kernel" && make TARGET_COMPILE=aarch64-linux-gnu- -j"$JOBS") || { echo "FAIL: kpimg-linux 编译失败，停止"; exit 1; }
+  # 2026-12-07 Run #36 失败原因：Ubuntu 的 aarch64-linux-gnu-gcc 默认开 -fstack-protector-strong，
+  # kpimg 是裸机 payload、不链接 glibc，链接时缺 __stack_chk_guard / __stack_chk_fail。
+  # 修法：CFLAGS 加 -fno-stack-protector（make 命令行变量覆盖 Makefile 里的 CFLAGS 赋值）。
+  (cd "$kpdir/kernel" && make TARGET_COMPILE=aarch64-linux-gnu- CFLAGS="-fno-stack-protector -O2" -j"$JOBS") || { echo "FAIL: kpimg-linux 编译失败，停止"; exit 1; }
   [ -f "$kpdir/kernel/kpimg" ] || { echo "FAIL: 编完找不到 $kpdir/kernel/kpimg，停止"; exit 1; }
   cp "$kpdir/kernel/kpimg" "$WORKDIR/kpimg-linux"
   "$WORKDIR/kptools-linux" -v -k "$WORKDIR/kpimg-linux" || { echo "FAIL: kptools 读 kpimg 版本失败，停止"; exit 1; }
