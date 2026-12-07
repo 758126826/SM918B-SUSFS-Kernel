@@ -13,11 +13,11 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: "编哪些：k1 只编 K1，k2 只编 K2-209（不编 189/227/qlenlen），k2d 只编 K2D-209（只换驱动 + KPM，不做省电改动），k2k 只编 K2K-209（K2D + 删 Knox，实测内核里无 Knox Kconfig 项可删，故与 K2D 相同），k2e 只编 K2E-209（K2D + A 档省电两项：开 WQ_POWER_EFFICIENT_DEFAULT、关 EDAC，已验证安全），all 编 K1/K2/K3"
+        description: "编哪些：k1 只编 K1，k2 只编 K2-209（不编 189/227/qlenlen），k2d 只编 K2D-209（只换驱动 + KPM，不做省电改动），k2k 只编 K2K-209（K2D + 删 Knox，实测内核里无 Knox Kconfig 项可删，故与 K2D 相同），k2e 只编 K2E-209（K2D + A 档省电两项：开 WQ_POWER_EFFICIENT_DEFAULT、关 EDAC，已验证安全），k2s 只编 K2S-209（K2D + SELinux seqno 隐藏修复：在 susfs_sel_write_access 里加 avd.seqno = 1，不改配置），all 编 K1/K2/K3"
         required: false
         default: "k1"
         type: choice
-        options: [k1, k2, k2d, k2k, k2e, all]
+        options: [k1, k2, k2d, k2k, k2e, k2s, all]
       diag:
         description: "诊断模式：只编 qlenlen-227，用 -k 一次收集全部编译错误，不出包"
         required: false
@@ -26,7 +26,7 @@ on:
 
 jobs:
   build:
-    if: ${{ inputs.scope != 'k2' && inputs.scope != 'k2d' && inputs.scope != 'k2k' && inputs.scope != 'k2e' }}
+    if: ${{ inputs.scope != 'k2' && inputs.scope != 'k2d' && inputs.scope != 'k2k' && inputs.scope != 'k2e' && inputs.scope != 'k2s' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 240
     strategy:
@@ -514,12 +514,110 @@ jobs:
             work/System.map-k2e-209
           if-no-files-found: warn
 
+  # K2S-209 单编（2026-12-07，scope=k2s）：K2D + SELinux seqno 隐藏修复（在 susfs_sel_write_access 里加 avd.seqno = 1），不做其他改动。
+  # 根本原因（研究报告 SELINUX_HIDE_FIX_2026-12-07.md）：SUSFS 的 susfs_sel_write_access 算出 access 决策后直接把真实的
+  # avd.seqno（SukiSU 加规则后是 2，干净机是 1）写进回答，春秋靠这个发现；SukiSU 驱动里改成 1 的代码在 CONFIG_KSU_SUSFS=y 时没跑。
+  # 修复只改一处 C 代码，不改任何 Kconfig，所以 K2S 配置与 K2D 完全相同；不动 SLUB/SCHED/DEBUG_KERNEL，不动三星配置。
+  # build.sh 里 BUILD_SCOPE=k2s 时只编 k2s，守卫的 K1 基线用仓库里存的 configs/k1-209-baseline.config。
+  # 注意：K2S 的 zip 名是 SM918B-SUSFS-K2S-5.15.209-android13.zip（大写 S），Verify 步骤按 K2S 校验。
+  build-k2s:
+    if: ${{ inputs.scope == 'k2s' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    env:
+      CI: "true"
+      KERNEL_VERSION: "209"
+      DEFCONFIG: "gki_defconfig"
+      CLANG_VERSION: "r450784e"
+      BUILD_SCOPE: "k2s"
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo fallocate -l 8G /swapfile-kernel || sudo dd if=/dev/zero of=/swapfile-kernel bs=1M count=8192
+          sudo chmod 600 /swapfile-kernel && sudo mkswap /swapfile-kernel && sudo swapon /swapfile-kernel
+          free -h
+          df -h
+
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache flex \
+            gcc-aarch64-linux-gnu git git-lfs gnupg gperf imagemagick \
+            libelf-dev libsdl1.2-dev libssl-dev libxml2 libxml2-dev libxml2-utils \
+            lz4 libbz2-dev zlib1g-dev rsync schedtool squashfs-tools xsltproc \
+            zip unzip python3 python3-pip cpio kmod dwarves
+
+      - name: Fetch AOSP clang (r450784e, fallback r547379)
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 clang-prebuilt
+          cd clang-prebuilt
+          if git sparse-checkout set "clang-${CLANG_VERSION}" 2>/dev/null && [ -x "clang-${CLANG_VERSION}/bin/clang" ]; then
+            echo "用 clang-${CLANG_VERSION}"
+          else
+            echo "AOSP HEAD 没有 clang-${CLANG_VERSION}，改用 clang-r547379（clang 20.0.0）"
+            git sparse-checkout set "clang-r547379"
+            ls "clang-r547379/bin/clang" || { echo "FAIL: 找不到 clang-r547379/bin/clang"; exit 1; }
+            echo "CLANG_VERSION=r547379" >> "$GITHUB_ENV"
+          fi
+          CLANG_DIR=$(ls -d clang-r*/bin | head -1)
+          echo "CLANG_BIN=$GITHUB_WORKSPACE/clang-prebuilt/$CLANG_DIR" >> "$GITHUB_ENV"
+          "$GITHUB_WORKSPACE/clang-prebuilt/$CLANG_DIR/clang" --version | head -1
+
+      - name: Build K2S-209 only
+        run: |
+          bash build.sh
+        env:
+          JOBS: "2"
+
+      - name: Verify artifacts exist
+        run: |
+          ls -lh work/
+          test -f "work/SM918B-SUSFS-K2S-5.15.209-android13.zip"
+          test -f "work/SHA256SUMS-209"
+          unzip -l "work/SM918B-SUSFS-K2S-5.15.209-android13.zip" | grep -E 'anykernel.sh|Image|META-INF'
+          (cd work && sha256sum -c "SHA256SUMS-209")
+
+      - name: Upload kernel zips
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SM918B-SUSFS-kernels-K2S-5.15.209
+          path: |
+            work/SM918B-SUSFS-K2S-5.15.209-android13.zip
+            work/Image-k2s-209
+          if-no-files-found: error
+
+      - name: Upload configs and logs
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SM918B-SUSFS-configs-logs-K2S-5.15.209
+          path: |
+            work/config-k2s-209.txt
+            work/build-k2s-209.log
+            work/SHA256SUMS-209
+            work/susfs_version.txt
+            work/susfs_patch_files.txt
+            work/susfs_kconfig-209.txt
+            work/susfs_apply_stat-209.txt
+            work/kernel_commit-209.txt
+            work/sukisu_commit.txt
+            work/clang_version.txt
+            work/Module.symvers-k2s-209
+            work/System.map-k2s-209
+          if-no-files-found: warn
+
   # qlenlen-227（方案 B'，见 work/BUILD_QLENLEN_227_2026-12-07.md）：
   # 不在 189/209 的 matrix 里，独立 job。CI 只拉 qlenlen 基线 e464dfa（5.15.197），
   # 再打两张大补丁 patches/qlenlen-227-lts.patch.xz 和 patches/qlenlen-227-integration.patch.xz，
   # 不要把 1.6 GB 的树整个推上来。189/209 的 build job 一字没动。
   build-qlenlen:
-    if: ${{ inputs.scope != 'k2' && inputs.scope != 'k2d' && inputs.scope != 'k2k' && inputs.scope != 'k2e' }}
+    if: ${{ inputs.scope != 'k2' && inputs.scope != 'k2d' && inputs.scope != 'k2k' && inputs.scope != 'k2e' && inputs.scope != 'k2s' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 240
     env:
