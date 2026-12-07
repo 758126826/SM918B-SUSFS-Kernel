@@ -19,11 +19,19 @@ file "$IMG" | grep -qi "ARM aarch64\|Linux kernel ARM64" || { echo "FAIL: $IMG �
 # IS_SLOT_DEVICE 必须是 auto（=1 时认不出当前槽就直接报 "Unable to determine active slot" 中止；auto 认不出也不中止，改走 boot 名查找）。
 # 2026-12-07 15:48 追加：S23 Ultra 的 boot 里没有 ramdisk（RAMDISK_SZ=0，ramdisk 在 init_boot），
 # 必须用 split_boot/flash_boot（只拆/只刷，不解包不重打包 ramdisk）；用 dump_boot/write_boot 会报 "No ramdisk found to unpack" 中止。
-grep -q "^BLOCK=boot;" anykernel.sh || { echo "FAIL: anykernel.sh 里 BLOCK 不是小写 boot，三星上找不到 BOOT 分区"; exit 1; }
-grep -q "^IS_SLOT_DEVICE=auto;" anykernel.sh || { echo "FAIL: anykernel.sh 里 IS_SLOT_DEVICE 不是 auto，认不出槽就直接中止"; exit 1; }
-grep -q "tools/ak3-core.sh" anykernel.sh || { echo "FAIL: anykernel.sh 里没有 source tools/ak3-core.sh，split_boot/flash_boot 会报 not found"; exit 1; }
-grep -q "^split_boot;" anykernel.sh || { echo "FAIL: anykernel.sh 里没有 split_boot，boot 里没 ramdisk 时 dump_boot 会报 No ramdisk 中止"; exit 1; }
-grep -q "^flash_boot;" anykernel.sh || { echo "FAIL: anykernel.sh 里没有 flash_boot，boot 里没 ramdisk 时 write_boot 会报 No ramdisk 中止"; exit 1; }
+# 2026-12-07 17:00 追加（Run #29 打包失败根因）：build.sh 是 cd 到 $WORKDIR（work/）后调 pack.sh，
+# anykernel.sh 实际在 $WORKDIR/anykernel3/anykernel.sh（build.sh 拷过去的，打包用的就是它），
+# 而下面五处 grep 之前写的是裸 anykernel.sh（只在仓库根目录独立跑 pack.sh 时才存在），
+# 在 $WORKDIR 里根本找不到，grep 报 No such file or directory 导致打包失败。
+# 修复：先定 AKSH——anykernel3/anykernel.sh 存在就验它（build.sh 调用的情形，验的就是进包的那个文件），
+# 不存在才回落到当前目录的 anykernel.sh（独立运行情形）。
+AKSH="anykernel3/anykernel.sh"
+[ -f "$AKSH" ] || AKSH="anykernel.sh"
+grep -q "^BLOCK=boot;" "$AKSH" || { echo "FAIL: $AKSH 里 BLOCK 不是小写 boot，三星上找不到 BOOT 分区"; exit 1; }
+grep -q "^IS_SLOT_DEVICE=auto;" "$AKSH" || { echo "FAIL: $AKSH 里 IS_SLOT_DEVICE 不是 auto，认不出槽就直接中止"; exit 1; }
+grep -q "tools/ak3-core.sh" "$AKSH" || { echo "FAIL: $AKSH 里没有 source tools/ak3-core.sh，split_boot/flash_boot 会报 not found"; exit 1; }
+grep -q "^split_boot;" "$AKSH" || { echo "FAIL: $AKSH 里没有 split_boot，boot 里没 ramdisk 时 dump_boot 会报 No ramdisk 中止"; exit 1; }
+grep -q "^flash_boot;" "$AKSH" || { echo "FAIL: $AKSH 里没有 flash_boot，boot 里没 ramdisk 时 write_boot 会报 No ramdisk 中止"; exit 1; }
 
 rm -rf build_pkg && mkdir -p build_pkg
 cp -a anykernel3/. build_pkg/
