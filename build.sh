@@ -441,11 +441,22 @@ patch_kp() {
   (cd "$kpdir/tools/build" && cmake .. && make -j"$JOBS") || { echo "FAIL: kptools-linux 编译失败，停止"; exit 1; }
   [ -x "$kpdir/tools/build/kptools" ] || { echo "FAIL: 编完找不到 $kpdir/tools/build/kptools，停止"; exit 1; }
   cp "$kpdir/tools/build/kptools" "$WORKDIR/kptools-linux"
-  echo "== K2P：编 kpimg-linux（ARM64 交叉工具链） =="
-  # 2026-12-07 Run #36 失败原因：Ubuntu 的 aarch64-linux-gnu-gcc 默认开 -fstack-protector-strong，
-  # kpimg 是裸机 payload、不链接 glibc，链接时缺 __stack_chk_guard / __stack_chk_fail。
-  # 修法：CFLAGS 加 -fno-stack-protector（make 命令行变量覆盖 Makefile 里的 CFLAGS 赋值）。
-  (cd "$kpdir/kernel" && make TARGET_COMPILE=aarch64-linux-gnu- CFLAGS="-fno-stack-protector -O2" -j"$JOBS") || { echo "FAIL: kpimg-linux 编译失败，停止"; exit 1; }
+  echo "== K2P：编 kpimg-linux（ARM64 裸机工具链） =="
+  # 2026-12-07 Run #40/#41 失败原因：Ubuntu 的 aarch64-linux-gnu-gcc 是 Linux 工具链，
+  # 默认生成 PIE 代码（全局变量和函数调用走 GOT 相对寻址），kpimg 是裸机 payload，
+  # 链接脚本 kpimg.lds 明确断言 .got/.got.plt/.plt 必须为空，所以链接报错
+  # "Unexpected GOT/PLT entries detected!"。
+  # 修法：用上游 KernelPatch 官方 CI 同款裸机工具链 arm-gnu-toolchain 12.2.rel1
+  # （aarch64-none-elf-gcc），它默认生成非 PIC 绝对寻址代码，不产生 GOT/PLT。
+  # 上游 build.yml 用的就是这个工具链。
+  local tc_dir="$WORKDIR/arm-gnu-toolchain-12.2.rel1-x86_64-aarch64-none-elf"
+  if [ ! -x "$tc_dir/bin/aarch64-none-elf-gcc" ]; then
+    echo "== K2P：下载 ARM 裸机工具链 12.2.rel1 =="
+    (cd "$WORKDIR" && curl -sL -o arm-gnu-toolchain.tar.xz "https://armkeil.blob.core.windows.net/developer/Files/downloads/gnu/12.2.rel1/binrel/arm-gnu-toolchain-12.2.rel1-x86_64-aarch64-none-elf.tar.xz" && tar -Jxf arm-gnu-toolchain.tar.xz) || { echo "FAIL: 下载/解压 ARM 裸机工具链失败，停止"; exit 1; }
+  fi
+  [ -x "$tc_dir/bin/aarch64-none-elf-gcc" ] || { echo "FAIL: 找不到 $tc_dir/bin/aarch64-none-elf-gcc，停止"; exit 1; }
+  # 注意：裸机工具链默认不开栈保护，不用再传 -fno-stack-protector；CFLAGS 只传 -O2。
+  (cd "$kpdir/kernel" && make TARGET_COMPILE="$tc_dir/bin/aarch64-none-elf-" CFLAGS="-O2" -j"$JOBS") || { echo "FAIL: kpimg-linux 编译失败，停止"; exit 1; }
   [ -f "$kpdir/kernel/kpimg" ] || { echo "FAIL: 编完找不到 $kpdir/kernel/kpimg，停止"; exit 1; }
   cp "$kpdir/kernel/kpimg" "$WORKDIR/kpimg-linux"
   "$WORKDIR/kptools-linux" -v -k "$WORKDIR/kpimg-linux" || { echo "FAIL: kptools 读 kpimg 版本失败，停止"; exit 1; }
