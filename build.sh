@@ -3,7 +3,13 @@
 # 依据：SM8550-SUSFS 内核编译规格 §2-§9，见 VERSION_COMPARE_2026-12-07.md 的决定
 #
 # 方案 A：内核里编进 SukiSU builtin 驱动 + SUSFS（不再是旧的“SUSFS-only、不编 KSU”）。
-#   驱动：SukiSU-Nova builtin 分支，提交 4bec532dd447e2852aa8932afa768255350c103a（2026-11-16）
+#   驱动：SukiSU-Nova builtin-new 分支，提交 5a3ec4145059ed2c4f22c70a16a28a616e104c33（2026-11-15，更名日）
+#   为什么用 builtin-new 而不用旧的 builtin（4bec532）：旧 builtin 是 SukiSU Ultra 时代的驱动，
+#   编出的驱动报 30007，与 SukiSU Nova v3.0.0-r1 管理器（35058）的 UAPI 不一致，管理器刷机后报红条警告；
+#   builtin-new 是更名日（2026-11-15）为 Nova v3.0.0 准备的新 builtin 驱动（与 builtin 分叉，147 个文件重构，
+#   新的 extension/downstream/UAPI 结构，Makefile 回退版本号从 13000 提到 41000），与 Nova v3.0.0 管理器同代。
+#   builtin-new 已内置 PR #1072 的修复（sucompat.c 里已有 DEFINE_STATIC_KEY_TRUE），所以 build.sh 里 PR #1072
+#   改为“驱动里已有就跳过，没有才打”，否则 git apply --check 会因上下文不匹配而失败。
 #   为什么不用 main/HEAD：HEAD 的 kernel/Kconfig 里没有 CONFIG_KSU_SUSFS，10_enable 补丁打不上（10 个文件失败）；
 #   builtin 分支自带完整的 KSU_SUSFS 菜单，符号与 susfs4ksu v2.4.0 完全一致，PR #1072 在它上面干净打上。
 #   41100 没找到固定提交（见 VERSION_COMPARE 第 1 节），不要伪造。
@@ -36,8 +42,8 @@ SUSFS_BRANCH="gki-android13-5.15"
 SUSFS_COMMIT="b6cd638ad7f6580bbd8772ce23c015137f4dc655"
 SUSFS_PATCH="kernel_patches/50_add_susfs_in_gki-android13-5.15.patch"
 SUKISU_REPO="https://github.com/SukiSU-Nova/SukiSU-Nova.git"
-SUKISU_BRANCH="builtin"
-SUKISU_COMMIT="4bec532dd447e2852aa8932afa768255350c103a"
+SUKISU_BRANCH="builtin-new"
+SUKISU_COMMIT="5a3ec4145059ed2c4f22c70a16a28a616e104c33"
 PR1072_PATCH="$ROOT/patches/1072-sucompat-static-key.patch"
 # Run #3 修复（见 work/RUN3_FIX_2026-12-07.md）：
 #   189 适配补丁：原版 50_add 补丁的 8 个 hunk 按 189 树的三星上下文改过，其余 127 个 hunk 与原版完全一致
@@ -67,7 +73,7 @@ SRC_DIR="kernel_sm8550-$KERNEL_VERSION"
 mkdir -p "$WORKDIR"
 cd "$WORKDIR"
 
-echo "== 环境：编 5.15.$KERNEL_VERSION，方案 A（builtin 4bec532 + SUSFS v2.4.0） =="
+echo "== 环境：编 5.15.$KERNEL_VERSION，方案 A（builtin-new 5a3ec41 + SUSFS v2.4.0） =="
 nproc; free -h; df -h .
 MEM_GB=$(free -g | awk '/^Mem:/{print $2}')
 if [ "${CI:-}" != "true" ] && [ "$MEM_GB" -lt 16 ] && [ "${ALLOW_LOW_MEM:-}" != "1" ]; then
@@ -196,15 +202,24 @@ apply_patch() {
   grep -q "#define SUSFS_LOGI_RL(fmt, ...)" fs/susfs.c || { echo "FAIL: SUSFS 日志补丁打完后 fs/susfs.c 里没有 SUSFS_LOGI_RL 定义"; exit 1; }
   grep -q "#define SUSFS_LOGE_RL(fmt, ...)" fs/susfs.c || { echo "FAIL: SUSFS 日志补丁打完后 fs/susfs.c 里没有 SUSFS_LOGE_RL 定义"; exit 1; }
   echo "== 打 PR #1072 补丁（su_compat 静态键，修复 #1071） =="
-  # Run #4 的教训：旧写法在 drivers/kernelsu 子目录里跑 git apply，补丁路径是 a/kernel/feature/...，
-  # 子目录里根本没有 kernel/ 这一层，git apply 只报 "Skipped patch"、退出码还是 0，--check 会误判为通过。
-  # 新写法从内核树根跑：-p2 把 a/kernel/ 两层都去掉（剩 feature/sucompat.c），
-  # --directory=drivers/kernelsu 再把它接到 drivers/kernelsu/ 下面，路径正好对上。
+  # 2026-12-07 K2：builtin-new 已内置此修复（sucompat.c 里 #ifdef CONFIG_KSU_SUSFS 下已有
+  # DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled)，且 sucompat.h 里根本没有 extern 声明——
+  # SUSFS 补丁后的 fs 文件里自己声明），直接打补丁会因上下文不匹配而失败（已在本地 git apply --check 验证过，
+  # sucompat.c 和 sucompat.h 两处都 patch does not apply）。所以先检测：驱动里已有就跳过，没有才打；
+  # 跳过时只断言 .c 里有静态键定义，不再断言 .h 里的 extern（新驱动的 .h 里没有它）。
   # 打完必须 grep 断言，不能只信退出码。
-  git apply --check -v --directory=drivers/kernelsu -p2 "$PR1072_PATCH" || { echo "FAIL: PR #1072 补丁在 builtin 驱动上打不上，停止"; exit 1; }
-  git apply -v --directory=drivers/kernelsu -p2 "$PR1072_PATCH"
-  grep -q "DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled)" drivers/kernelsu/feature/sucompat.c || { echo "FAIL: PR #1072 打完后 sucompat.c 里没有 DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled)，补丁被跳过了，停止"; exit 1; }
-  grep -q "extern struct static_key_true ksu_su_compat_enabled;" drivers/kernelsu/feature/sucompat.h || { echo "FAIL: PR #1072 打完后 sucompat.h 里没有 static_key_true 声明，补丁被跳过了，停止"; exit 1; }
+  if grep -q "DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled)" drivers/kernelsu/feature/sucompat.c; then
+    echo "驱动已内置 PR #1072 修复（builtin-new），跳过补丁"
+  else
+    # Run #4 的教训：旧写法在 drivers/kernelsu 子目录里跑 git apply，补丁路径是 a/kernel/feature/...，
+    # 子目录里根本没有 kernel/ 这一层，git apply 只报 "Skipped patch"、退出码还是 0，--check 会误判为通过。
+    # 新写法从内核树根跑：-p2 把 a/kernel/ 两层都去掉（剩 feature/sucompat.c），
+    # --directory=drivers/kernelsu 再把它接到 drivers/kernelsu/ 下面，路径正好对上。
+    git apply --check -v --directory=drivers/kernelsu -p2 "$PR1072_PATCH" || { echo "FAIL: PR #1072 补丁在 builtin 驱动上打不上，停止"; exit 1; }
+    git apply -v --directory=drivers/kernelsu -p2 "$PR1072_PATCH"
+    grep -q "DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled)" drivers/kernelsu/feature/sucompat.c || { echo "FAIL: PR #1072 打完后 sucompat.c 里没有 DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled)，补丁被跳过了，停止"; exit 1; }
+    grep -q "extern struct static_key_true ksu_su_compat_enabled;" drivers/kernelsu/feature/sucompat.h || { echo "FAIL: PR #1072 打完后 sucompat.h 里没有 static_key_true 声明，补丁被跳过了，停止"; exit 1; }
+  fi
   REJ=$(find . -name '*.rej' -o -name '*.orig' | wc -l)
   [ "$REJ" = "0" ] || { echo "FAIL: 有 $REJ 个 .rej/.orig 残留"; exit 1; }
   echo "== 内嵌配置修复（2026-12-07 验过：三星 kernel/Makefile 把 config_data 写死成树里旧的 gki_defconfig-stock，/proc/config.gz 永远是 5.15.153/clang 14.0.7、没有 KSU；改回上游做法，用真实 .config） =="
@@ -279,6 +294,13 @@ set_version_string() {
   [ "$(grep '^SUBLEVEL' Makefile | awk '{print $3}')" = "178" ] || { echo "FAIL: SUBLEVEL 没改成 178，停止"; exit 1; }
 }
 # K2 守卫：三星配置和受保护配置在 K1→K2 间必须 0 改动，改了就停（用户 00:36 要求）
+# 守卫分两块（VERSION_COMPARE §7）：三星配置（SEC/SAMSUNG/KNOX 前缀）+ 受保护配置。
+# 受保护配置 = HZ、抢占模型（PREEMPT/PREEMPT_VOLUNTARY）、ARM64_BTI_KERNEL、SELinux、governor
+# （CPU_FREQ_GOV_SCHEDUTIL 及默认 governor）、限频框架（CPU_FREQ）、PSI、清理工具
+# （KASAN/KCSAN/KMSAN/UBSAN）。2026-12-07 核对 K1-209 实际配置：KASAN 是 y（三星 GKI 默认就开着，
+# 不是关着——§7“确认关着”只对 KCSAN/KMSAN/UBSAN 成立），所以守卫只要求 K1→K2 零改动，不强行关 KASAN；
+# 关 KASAN 会改内核镜像、且不在 §7 白名单里，不做。限频本身没有 Kconfig 符号（是运行时/DT 的事），
+# 守卫用 CPU_FREQ 框架 + governor 符号作代理：框架和 governor 不动，限频能力就不动。
 guard_k2_config() {
   local base="$1" new="$2"
   echo "== K2 守卫：三星配置 + 受保护配置必须 0 改动 =="
@@ -287,11 +309,11 @@ guard_k2_config() {
       echo "FAIL: $p 在 K1→K2 间变了（三星配置不许动），停止"; diff <(grep "^$p" "$base" | sort) <(grep "^$p" "$new" | sort) | head -20; exit 1
     fi
   done
-  for s in CONFIG_HZ CONFIG_PREEMPT CONFIG_ARM64_BTI_KERNEL CONFIG_SECURITY_SELINUX CONFIG_PSI CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL; do
+  for s in CONFIG_HZ CONFIG_PREEMPT CONFIG_PREEMPT_VOLUNTARY CONFIG_ARM64_BTI_KERNEL CONFIG_SECURITY_SELINUX CONFIG_PSI CONFIG_CPU_FREQ CONFIG_CPU_FREQ_GOV_SCHEDUTIL CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL CONFIG_KASAN CONFIG_KCSAN CONFIG_KMSAN CONFIG_UBSAN; do
     a=$(grep "^$s=" "$base" || echo "$s=missing"); b=$(grep "^$s=" "$new" || echo "$s=missing")
     [ "$a" = "$b" ] || { echo "FAIL: 受保护符号 $s 变了（$a → $b），停止"; exit 1; }
   done
-  echo "K2 守卫通过：三星配置、HZ/抢占/BTI/SELinux/PSI/governor 都没动"
+  echo "K2 守卫通过：三星配置、HZ/抢占/BTI/SELinux/PSI/限频框架/governor/清理工具都没动"
 }
 export KBUILD_BUILD_VERSION=1
 export KBUILD_BUILD_TIMESTAMP="Mon Jan 5 06:08:27 UTC 2026"
@@ -334,29 +356,51 @@ build_one() {
   echo "OK: $tag 自检通过"
 }
 
-# K1：原包 + builtin 驱动 + SUSFS（M5 已关 MODULE_SIG_FORCE）
-enable_susfs_base
-set_version_string
-build_one "k1"
-
-# BUILD_SCOPE=k1 时只编 K1（workflow 先跑 K1，验过再跑 K2/K3）；默认 all 全编
-if [ "${BUILD_SCOPE:-all}" = "all" ]; then
-# K2：干净树重打，再做 §7 调优（白名单，见 apply_tuning_k2）
-reset_tree
-enable_susfs_base
-set_version_string
-apply_tuning_k2
-build_one "k2"
-guard_k2_config "$WORKDIR/config-k1-$KERNEL_VERSION.txt" "$WORKDIR/config-k2-$KERNEL_VERSION.txt"
-
-# K3：干净树重打，与 K2 同配置，差异在打包时加 service.d 脚本
-reset_tree
-enable_susfs_base
-set_version_string
-apply_tuning_k2
-build_one "k3"
-guard_k2_config "$WORKDIR/config-k1-$KERNEL_VERSION.txt" "$WORKDIR/config-k3-$KERNEL_VERSION.txt"
-fi
+# BUILD_SCOPE：k1 只编 K1；k2 只编 K2（不编 K1/K3，省时间）；all 编 K1/K2/K3（默认）。
+# k2 单编时不编 K1，所以守卫的 K1 基线用仓库里存的 configs/k1-209-baseline.config
+# （Run #27 K1-209 的 .config，与已发给 Young 并刷机成功的包 byte-identical 的那版），
+# 而不是本轮现编的 config-k1。注意：K1 基线是旧 builtin 驱动（4bec532）下编出的，
+# K2 用新 builtin-new 驱动；守卫只比 SEC/SAMSUNG/KNOX 前缀和受保护符号，驱动换代带来的
+# CONFIG_KSU_* 新符号不触发守卫（也不该触发）。
+case "${BUILD_SCOPE:-all}" in
+  k1)
+    # K1：原包 + builtin-new 驱动 + SUSFS（M5 已关 MODULE_SIG_FORCE）
+    enable_susfs_base
+    set_version_string
+    build_one "k1"
+    ;;
+  k2)
+    # K2：干净树（初始集成已做过，直接在上面调优），再做 §7 调优（白名单，见 apply_tuning_k2）
+    enable_susfs_base
+    set_version_string
+    apply_tuning_k2
+    build_one "k2"
+    [ -f "$ROOT/configs/k1-209-baseline.config" ] || { echo "FAIL: 找不到 K1 基线配置 $ROOT/configs/k1-209-baseline.config"; exit 1; }
+    guard_k2_config "$ROOT/configs/k1-209-baseline.config" "$WORKDIR/config-k2-$KERNEL_VERSION.txt"
+    ;;
+  all)
+    # K1：原包 + builtin-new 驱动 + SUSFS（M5 已关 MODULE_SIG_FORCE）
+    enable_susfs_base
+    set_version_string
+    build_one "k1"
+    # K2：干净树重打，再做 §7 调优（白名单，见 apply_tuning_k2）
+    reset_tree
+    enable_susfs_base
+    set_version_string
+    apply_tuning_k2
+    build_one "k2"
+    guard_k2_config "$WORKDIR/config-k1-$KERNEL_VERSION.txt" "$WORKDIR/config-k2-$KERNEL_VERSION.txt"
+    # K3：干净树重打，与 K2 同配置，差异在打包时加 service.d 脚本
+    reset_tree
+    enable_susfs_base
+    set_version_string
+    apply_tuning_k2
+    build_one "k3"
+    guard_k2_config "$WORKDIR/config-k1-$KERNEL_VERSION.txt" "$WORKDIR/config-k3-$KERNEL_VERSION.txt"
+    ;;
+  *)
+    echo "FAIL: BUILD_SCOPE 只能是 k1、k2 或 all（实际 ${BUILD_SCOPE:-all}）"; exit 1 ;;
+esac
 
 # ---------- 7. 打包（规格 §8，M7/M8） ----------
 cd "$WORKDIR"
@@ -367,6 +411,12 @@ fi
 cp "$ROOT/anykernel.sh" anykernel3/anykernel.sh
 if [ "${BUILD_SCOPE:-all}" = "k1" ]; then
   TAGS="k1"
+elif [ "${BUILD_SCOPE:-all}" = "k2" ]; then
+  TAGS="k2"
+  # K2 包的 kernel.string 写明 K2 省电版（只改打包用的副本 anykernel3/anykernel.sh，
+  # 不改仓库里的 anykernel.sh；K1/K3 的包仍用原串）。
+  sed -i 's|^kernel.string=.*|kernel.string=SM-S918B 5.15.178-android13-8-31998796-abS918BXXS8EZA1 + SukiSU builtin + SUSFS + K2 省电版|' anykernel3/anykernel.sh
+  grep -q "K2 省电版" anykernel3/anykernel.sh || { echo "FAIL: anykernel.sh 的 kernel.string 没改成 K2 省电版"; exit 1; }
 else
   TAGS="k1 k2 k3"
 fi
@@ -386,6 +436,12 @@ if [ "${BUILD_SCOPE:-all}" = "all" ]; then
 diff -u "config-k1-$KERNEL_VERSION.txt" "config-k2-$KERNEL_VERSION.txt" || true
 diff -u "config-k2-$KERNEL_VERSION.txt" "config-k3-$KERNEL_VERSION.txt" || true
 (cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K1-5.15.$KERNEL_VERSION-android13.zip" "SM918B-SUSFS-K2-5.15.$KERNEL_VERSION-android13.zip" "SM918B-SUSFS-K3-5.15.$KERNEL_VERSION-android13.zip" "Image-k1-$KERNEL_VERSION" "Image-k2-$KERNEL_VERSION" "Image-k3-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
+ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
+elif [ "${BUILD_SCOPE:-all}" = "k2" ]; then
+# k2 单编：把 K2 配置与仓库里的 K1 基线逐行打出来（人眼复核：只能是 §7 符号 + 驱动换代的 KSU 符号），
+# 再对 K2 的 zip 和 Image 做 SHA256SUMS。
+diff -u "$ROOT/configs/k1-209-baseline.config" "config-k2-$KERNEL_VERSION.txt" || true
+(cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K2-5.15.$KERNEL_VERSION-android13.zip" "Image-k2-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
 ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
 else
 (cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K1-5.15.$KERNEL_VERSION-android13.zip" "Image-k1-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
