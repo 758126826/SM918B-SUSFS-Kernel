@@ -293,7 +293,11 @@ build_one() {
   cp "out-$tag/arch/arm64/boot/Image" "$WORKDIR/Image-$tag-$KERNEL_VERSION"
   echo "== $tag 自检（规格 §9，方案 A 版） =="
   file "$WORKDIR/Image-$tag-$KERNEL_VERSION"
-  strings "$WORKDIR/Image-$tag-$KERNEL_VERSION" | grep -m3 -E "5\.15\.$KERNEL_VERSION"
+  # 自检 bug 修复（2026-12-07，qlenlen 报告 §4.3）：原来这里 grep "5.15.$KERNEL_VERSION"
+  # （189/209），但编出来的 Image 版本号已改成原厂 178，grep 找不到会在 set -eu 下直接退出，
+  # 即使编译本身成功了。这行只是打印信息，真正的断言是下面那行 178 全串检查，
+  # 所以改成 grep 178 串并加 || true，找不到也不退出。
+  strings "$WORKDIR/Image-$tag-$KERNEL_VERSION" | grep -m3 -E "5\.15\.178-android13-8-31998796-abS918BXXS8EZA1" || true
   nm "out-$tag/vmlinux" | grep -i susfs | head -20
   nm "out-$tag/vmlinux" | grep -q 'susfs' || { echo "FAIL: $tag 无 SUSFS 符号"; exit 1; }
   nm "out-$tag/vmlinux" | grep -qi ' ksu_' || { echo "FAIL: $tag 无 KSU 符号（方案 A 要求编进 KSU）"; exit 1; }

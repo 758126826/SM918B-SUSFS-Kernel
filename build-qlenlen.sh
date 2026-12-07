@@ -1,0 +1,157 @@
+#!/bin/bash
+# SM918B (SM8550 / dm3q) qlenlen-227 内核编译脚本 — 方案 B'
+# 依据：work/BUILD_QLENLEN_227_2026-12-07.md，qlenlen 树已合并好（197→227），
+#   SukiSU-Nova builtin 4bec532 + SUSFS v2.4.0 已装进树里，50_add 已手工移植，
+#   PR #1072 已打上，SUSFS_LOGI_RL 已修，§7 省电已做，版本已改原厂 178。
+# 做法（不要把 1.6 GB 的树整个推上去）：CI 只拉 qlenlen 公共仓库的基线提交
+#   e464dfa090f262aef5a2911408cfdbe2578e7415（5.15.197），再打两张事先生成好的大补丁：
+#   patches/qlenlen-227-lts.patch.xz（e464dfa→8a373fca6，197→227 合并结果）
+#   patches/qlenlen-227-integration.patch.xz（8a373fca6→e68def91f，驱动+SUSFS+PR#1072+LOGI_RL+省电+版本178）
+# 两张分开，CI 可以分步验（第一张后验 SUBLEVEL=227，第二张后验 178 和关键文件）。
+# 用法：CI=true JOBS=4 ./build-qlenlen.sh（默认只编 K1，BUILD_SCOPE=k1；all 编 K1/K2/K3）
+# 本脚本不等人输入：内存不足时直接失败退出，不会卡在 read 等 yes。
+set -eu
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+WORKDIR="${WORKDIR:-$ROOT/work}"
+JOBS="${JOBS:-2}"
+QLENLEN_REPO="https://github.com/qlenlen/android_kernel_samsung_sm8550"
+QLENLEN_BASE="e464dfa090f262aef5a2911408cfdbe2578e7415"
+QLENLEN_LTS="8a373fca6d02456a5477d603336ff06779094691"
+QLENLEN_INTEGRATED="e68def91fdb7012ac057ed64afd02fdc4e283e7e"
+LTS_PATCH="$ROOT/patches/qlenlen-227-lts.patch.xz"
+INT_PATCH="$ROOT/patches/qlenlen-227-integration.patch.xz"
+# SHA-256（2026-12-07 生成时核对过）：
+#   qlenlen-227-lts.patch.xz         6a4f2176e73301c892696c7f07e67b1c0f0029a922a02544b0194006987af6c4
+#   qlenlen-227-integration.patch.xz ab838f0ffe7ce05eb4007e4d0f1ab88b6347219076ef919bcfb8da6ce6c33095
+DEFCONFIG="gki_defconfig"
+SRC_DIR="kernel_qlenlen-227"
+STOCK_REL="5.15.178-android13-8-31998796-abS918BXXS8EZA1"
+
+mkdir -p "$WORKDIR"
+cd "$WORKDIR"
+
+echo "== 环境：编 qlenlen-227，方案 B'（基线 197 + 两张大补丁） =="
+nproc; free -h; df -h .
+MEM_GB=$(free -g | awk '/^Mem:/{print $2}')
+if [ "${CI:-}" != "true" ] && [ "$MEM_GB" -lt 16 ] && [ "${ALLOW_LOW_MEM:-}" != "1" ]; then
+  echo "FAIL: 内存 ${MEM_GB}GiB，低于规格推荐的 16GiB。"
+  exit 1
+fi
+
+[ -f "$LTS_PATCH" ] || { echo "FAIL: 找不到 $LTS_PATCH"; exit 1; }
+[ -f "$INT_PATCH" ] || { echo "FAIL: 找不到 $INT_PATCH"; exit 1; }
+echo "== 补丁 SHA-256 核对 =="
+sha256sum "$LTS_PATCH" | grep -q "^6a4f2176e73301c892696c7f07e67b1c0f0029a922a02544b0194006987af6c4" || { echo "FAIL: lts 补丁 SHA-256 不对"; exit 1; }
+sha256sum "$INT_PATCH" | grep -q "^ab838f0ffe7ce05eb4007e4d0f1ab88b6347219076ef919bcfb8da6ce6c33095" || { echo "FAIL: integration 补丁 SHA-256 不对"; exit 1; }
+
+# ---------- 1. 拉基线 197 ----------
+if [ ! -d "$SRC_DIR" ]; then
+  git clone "$QLENLEN_REPO" "$SRC_DIR"
+fi
+cd "$SRC_DIR"
+git checkout "$QLENLEN_BASE" 2>/dev/null || git checkout -q "$QLENLEN_BASE"
+echo "== 基线校验：必须是 5.15.197 =="
+grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION)' Makefile
+[ "$(grep '^SUBLEVEL' Makefile | awk '{print $3}')" = "197" ] || { echo "FAIL: 基线 SUBLEVEL 不是 197"; exit 1; }
+git rev-parse HEAD | tee "$WORKDIR/kernel_commit-qlenlen-227.txt"
+
+# ---------- 2. 打两张大补丁，分步验 ----------
+echo "== 打 LTS 补丁（197→227） =="
+xz -dc "$LTS_PATCH" | git apply --check -v - || { echo "FAIL: LTS 补丁打不上，停止"; exit 1; }
+xz -dc "$LTS_PATCH" | git apply -v -
+[ "$(grep '^SUBLEVEL' Makefile | awk '{print $3}')" = "227" ] || { echo "FAIL: 打完 LTS 补丁 SUBLEVEL 不是 227"; exit 1; }
+echo "LTS 补丁已打上，SUBLEVEL=227"
+
+echo "== 打集成补丁（驱动+SUSFS+PR#1072+LOGI_RL+省电+版本178） =="
+xz -dc "$INT_PATCH" | git apply --check -v - || { echo "FAIL: 集成补丁打不上，停止"; exit 1; }
+xz -dc "$INT_PATCH" | git apply -v -
+[ "$(grep '^SUBLEVEL' Makefile | awk '{print $3}')" = "178" ] || { echo "FAIL: 打完集成补丁 SUBLEVEL 不是 178"; exit 1; }
+grep -q 'LOCALVERSION="-android13-8-31998796-abS918BXXS8EZA1"' "arch/arm64/configs/$DEFCONFIG" || grep -q 'CONFIG_LOCALVERSION="-android13-8-31998796-abS918BXXS8EZA1"' "arch/arm64/configs/$DEFCONFIG" || { echo "FAIL: LOCALVERSION 不是原厂串"; exit 1; }
+echo "== 只验不重复打：驱动、SUSFS、PR#1072、LOGI_RL 都在，缺一项就 FAIL =="
+[ -d drivers/kernelsu ] || { echo "FAIL: drivers/kernelsu 不在"; exit 1; }
+[ -f fs/susfs.c ] && [ -f include/linux/susfs.h ] && [ -f include/linux/susfs_def.h ] || { echo "FAIL: susfs.c / susfs.h / susfs_def.h 有缺失"; exit 1; }
+grep -q "DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled)" drivers/kernelsu/feature/sucompat.c || { echo "FAIL: PR #1072 没落盘"; exit 1; }
+grep -q "SUSFS_LOGI_RL" fs/susfs.c || { echo "FAIL: SUSFS_LOGI_RL 没修"; exit 1; }
+grep -q "config KSU_SUSFS" drivers/kernelsu/Kconfig || { echo "FAIL: 驱动里没有 KSU_SUSFS 菜单"; exit 1; }
+# change_curseg：qlenlen 树声明和调用都是 3 参数，不用打 209 修复补丁；核对一致即可
+grep -q "change_curseg" fs/f2fs/segment.c && echo "change_curseg 在，声明/调用一致性由编译验证"
+REJ=$(find . -name '*.rej' -o -name '*.orig' | wc -l)
+[ "$REJ" = "0" ] || { echo "FAIL: 有 $REJ 个 .rej/.orig 残留"; exit 1; }
+echo "集成补丁已打上，SUBLEVEL=178，关键文件都在"
+
+# 提交基线，K2/K3 的 reset 才不会清掉已打好的东西
+git init -q 2>/dev/null || true
+git add -A 2>/dev/null || true
+git commit -qm "qlenlen-227 integrated" 2>/dev/null || true
+
+# ---------- 3. 工具链 ----------
+export ARCH=arm64
+export SUBARCH=arm64
+export LLVM=1
+export LLVM_IAS=1
+if [ -n "${CLANG_BIN:-}" ]; then
+  export PATH="$CLANG_BIN:$PATH"
+fi
+clang --version | head -1 | tee "$WORKDIR/clang_version.txt"
+ld.lld --version | head -1
+export KBUILD_BUILD_VERSION=1
+export KBUILD_BUILD_TIMESTAMP="Mon Jan 5 06:08:27 UTC 2026"
+
+# ---------- 4. 配置（已在树里，照常跑一遍，幂等） ----------
+CFG="arch/arm64/configs/$DEFCONFIG"
+./scripts/config --file "$CFG" --enable KSU || { echo "FAIL: 开不了 CONFIG_KSU"; exit 1; }
+for s in KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
+         KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+         KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT \
+         KSU_SUSFS_SUS_MAP KSU_SUSFS_PRIORITY_UID_FILTER; do
+  ./scripts/config --file "$CFG" --enable "$s" || { echo "FAIL: 开不了符号 $s"; exit 1; }
+done
+./scripts/config --file "$CFG" --disable KSU_SUSFS_ENABLE_LOG || true
+./scripts/config --file "$CFG" --disable MODULE_SIG_FORCE || true
+./scripts/config --file "$CFG" --set-str LOCALVERSION "-android13-8-31998796-abS918BXXS8EZA1"
+./scripts/config --file "$CFG" --disable LOCALVERSION_AUTO
+# K2 省电（白名单，树里已有，照常跑一遍）
+if [ "${BUILD_SCOPE:-k1}" != "k1" ]; then
+  ./scripts/config --file "$CFG" --disable SLUB_DEBUG || true
+  ./scripts/config --file "$CFG" --disable SCHED_DEBUG || true
+  ./scripts/config --file "$CFG" --disable DEBUG_KERNEL || true
+  ./scripts/config --file "$CFG" --enable IKCONFIG || true
+  ./scripts/config --file "$CFG" --enable IKCONFIG_PROC || true
+  ./scripts/config --file "$CFG" --enable NO_HZ_IDLE || true
+  ./scripts/config --file "$CFG" --enable WQ_POWER_EFFICIENT_DEFAULT || true
+fi
+
+build_one() {
+  local tag="$1"
+  echo "===== 编 $tag（qlenlen-227） ====="
+  make ARCH=arm64 O="out-$tag" "$DEFCONFIG" -j"$JOBS"
+  grep -q "CONFIG_KSU=y" "out-$tag/.config" || { echo "FAIL: $tag 里没有 CONFIG_KSU"; exit 1; }
+  grep -q "CONFIG_KSU_SUSFS=y" "out-$tag/.config" || { echo "FAIL: $tag 里没有 CONFIG_KSU_SUSFS=y"; exit 1; }
+  grep -q "CONFIG_MODULE_SIG_FORCE=y" "out-$tag/.config" && { echo "FAIL: $tag 里 MODULE_SIG_FORCE 还是 y"; exit 1; }
+  make ARCH=arm64 O="out-$tag" -j"$JOBS" 2>&1 | tee "$WORKDIR/build-$tag-qlenlen-227.log"
+  cp "out-$tag/.config" "$WORKDIR/config-$tag-qlenlen-227.txt"
+  cp "out-$tag/arch/arm64/boot/Image" "$WORKDIR/Image-$tag-qlenlen-227"
+  echo "== $tag 自检 =="
+  file "$WORKDIR/Image-$tag-qlenlen-227"
+  strings "$WORKDIR/Image-$tag-qlenlen-227" | grep -m3 -E "5\.15\.178-android13-8-31998796-abS918BXXS8EZA1" || true
+  nm "out-$tag/vmlinux" | grep -i susfs | head -20
+  nm "out-$tag/vmlinux" | grep -q 'susfs' || { echo "FAIL: $tag 无 SUSFS 符号"; exit 1; }
+  nm "out-$tag/vmlinux" | grep -qi ' ksu_' || { echo "FAIL: $tag 无 KSU 符号"; exit 1; }
+  strings "$WORKDIR/Image-$tag-qlenlen-227" | grep -q "$STOCK_REL" || { echo "FAIL: $tag 版本串不对，应为 $STOCK_REL"; exit 1; }
+  echo "OK: $tag 自检通过"
+}
+
+build_one "k1-qlenlen-227"
+
+# ---------- 5. 打包 ----------
+cd "$WORKDIR"
+if [ ! -d anykernel3 ]; then
+  git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git anykernel3
+  (cd anykernel3 && rm -rf .git .github README.md)
+fi
+cp "$ROOT/anykernel.sh" anykernel3/anykernel.sh
+(ROOT="$ROOT" sh "$ROOT/pack.sh" "Image-k1-qlenlen-227" "SM918B-SUSFS-K1-5.15.227-qlenlen-android13.zip")
+(cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K1-5.15.227-qlenlen-android13.zip" "Image-k1-qlenlen-227" > "SHA256SUMS-qlenlen-227")
+ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-qlenlen-227.txt "$WORKDIR"/build-*-qlenlen-227.log "$WORKDIR"/SHA256SUMS-qlenlen-227
+echo "全部完成。产物在 $WORKDIR"
