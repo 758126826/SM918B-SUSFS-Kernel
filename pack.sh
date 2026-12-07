@@ -23,7 +23,7 @@ rm -rf build_pkg
 
 # M8-2：验 zip 内容：必须有 anykernel.sh、META-INF/update-binary、Image
 unzip -l "$OUT" | grep -q "anykernel.sh" || { echo "FAIL: $OUT 里没有 anykernel.sh"; exit 1; }
-unzip -l "$OUT" | grep -q "META-INF/update-binary" || { echo "FAIL: $OUT 里没有 META-INF/update-binary"; exit 1; }
+unzip -l "$OUT" | grep -q "META-INF/com/google/android/update-binary" || { echo "FAIL: $OUT 里没有 META-INF/com/google/android/update-binary"; exit 1; }
 unzip -l "$OUT" | grep -q "Image" || { echo "FAIL: $OUT 里没有 Image"; exit 1; }
 # M8-3：验 zip 完整性
 unzip -t "$OUT" >/dev/null || { echo "FAIL: $OUT 损坏"; exit 1; }
