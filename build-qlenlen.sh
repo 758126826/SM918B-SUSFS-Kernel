@@ -43,6 +43,8 @@ SCSI_FIX_PATCH="$ROOT/patches/fix-qlenlen-scsi-tagset-refcnt.patch"
 # SHA-256：fix-qlenlen-scsi-tagset-refcnt.patch dec03f0c2e69a36834590514fc14626d1f4b520ef6048f63dd75c4ce30c40fc5
 SPI_FIX_PATCH="$ROOT/patches/fix-qlenlen-spi-device-match-data-const.patch"
 # SHA-256：fix-qlenlen-spi-device-match-data-const.patch 93a85dffd50d5665052d76e04d553b4ecb09bff1c37c63e63e414a4416968d30
+SND_FIX_PATCH="$ROOT/patches/fix-qlenlen-snd-fasync-helper.patch"
+# SHA-256：fix-qlenlen-snd-fasync-helper.patch b202ea66e00fe288123411c8b77fcb675ea6e5506220fde2ed9cf9ac4e302b8b
 # SHA-256（2026-12-07 生成时核对过）：
 #   qlenlen-227-lts.patch.xz         6a4f2176e73301c892696c7f07e67b1c0f0029a922a02544b0194006987af6c4
 #   qlenlen-227-integration.patch.xz ab838f0ffe7ce05eb4007e4d0f1ab88b6347219076ef919bcfb8da6ce6c33095
@@ -88,6 +90,8 @@ sha256sum "$UFFD_FIX_PATCH" | grep -q "^95ad78054f4fe33b778c0a8d52cdc06f8285b0b6
 sha256sum "$SCSI_FIX_PATCH" | grep -q "^dec03f0c2e69a36834590514fc14626d1f4b520ef6048f63dd75c4ce30c40fc5" || { echo "FAIL: scsi tagset 修复补丁 SHA-256 不对"; exit 1; }
 [ -f "$SPI_FIX_PATCH" ] || { echo "FAIL: 找不到 $SPI_FIX_PATCH"; exit 1; }
 sha256sum "$SPI_FIX_PATCH" | grep -q "^93a85dffd50d5665052d76e04d553b4ecb09bff1c37c63e63e414a4416968d30" || { echo "FAIL: spi 修复补丁 SHA-256 不对"; exit 1; }
+[ -f "$SND_FIX_PATCH" ] || { echo "FAIL: 找不到 $SND_FIX_PATCH"; exit 1; }
+sha256sum "$SND_FIX_PATCH" | grep -q "^b202ea66e00fe288123411c8b77fcb675ea6e5506220fde2ed9cf9ac4e302b8b" || { echo "FAIL: snd fasync 修复补丁 SHA-256 不对"; exit 1; }
 
 # ---------- 1. 拉基线 197 ----------
 if [ ! -d "$SRC_DIR" ]; then
@@ -180,6 +184,12 @@ grep -q "device_get_match_data(const struct device \*dev)" include/linux/propert
 grep -q "__dev_fwnode_const" include/linux/property.h || { echo "FAIL: property.h 里 __dev_fwnode_const 没加上"; exit 1; }
 grep -q "spi_get_device_match_data" include/linux/spi/spi.h || { echo "FAIL: spi.h 里 spi_get_device_match_data 声明没加上"; exit 1; }
 echo "spi 修复补丁已打上"
+echo "== 打 snd fasync 修复补丁（Run #20：pcm_native/control 还在调旧的 fasync_helper，类型对不上） =="
+git apply --check -v "$SND_FIX_PATCH" || { echo "FAIL: snd fasync 修复补丁打不上，停止"; exit 1; }
+git apply -v "$SND_FIX_PATCH"
+grep -q "snd_fasync_helper(fd, file, on, &runtime->fasync)" sound/core/pcm_native.c || { echo "FAIL: pcm_native.c 里 snd_fasync_helper 没改上"; exit 1; }
+grep -q "snd_fasync_helper(fd, file, on, &ctl->fasync)" sound/core/control.c || { echo "FAIL: control.c 里 snd_fasync_helper 没改上"; exit 1; }
+echo "snd fasync 修复补丁已打上"
 # change_curseg：qlenlen 树声明和调用都是 3 参数，不用打 209 修复补丁；核对一致即可
 grep -q "change_curseg" fs/f2fs/segment.c && echo "change_curseg 在，声明/调用一致性由编译验证"
 REJ=$(find . -name '*.rej' -o -name '*.orig' | wc -l)
