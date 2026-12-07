@@ -110,3 +110,87 @@ jobs:
             work/sukisu_commit.txt
             work/clang_version.txt
           if-no-files-found: warn
+
+  # qlenlen-227（方案 B'，见 work/BUILD_QLENLEN_227_2026-12-07.md）：
+  # 不在 189/209 的 matrix 里，独立 job。CI 只拉 qlenlen 基线 e464dfa（5.15.197），
+  # 再打两张大补丁 patches/qlenlen-227-lts.patch.xz 和 patches/qlenlen-227-integration.patch.xz，
+  # 不要把 1.6 GB 的树整个推上来。189/209 的 build job 一字没动。
+  build-qlenlen:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    env:
+      CI: "true"
+      DEFCONFIG: "gki_defconfig"
+      CLANG_VERSION: "r450784e"
+      BUILD_SCOPE: ${{ inputs.scope }}
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache flex \
+            gcc-aarch64-linux-gnu git git-lfs gnupg gperf imagemagick \
+            libelf-dev libsdl1.2-dev libssl-dev libxml2 libxml2-dev libxml2-utils \
+            lz4 libbz2-dev zlib1g-dev rsync schedtool squashfs-tools xsltproc \
+            zip unzip python3 python3-pip cpio kmod
+
+      - name: Fetch AOSP clang (r450784e, fallback r547379)
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 clang-prebuilt
+          cd clang-prebuilt
+          if git sparse-checkout set "clang-${CLANG_VERSION}" 2>/dev/null && [ -x "clang-${CLANG_VERSION}/bin/clang" ]; then
+            echo "用 clang-${CLANG_VERSION}"
+          else
+            echo "AOSP HEAD 没有 clang-${CLANG_VERSION}，改用 clang-r547379（clang 20.0.0）"
+            git sparse-checkout set "clang-r547379"
+            ls "clang-r547379/bin/clang" || { echo "FAIL: 找不到 clang-r547379/bin/clang"; exit 1; }
+            echo "CLANG_VERSION=r547379" >> "$GITHUB_ENV"
+          fi
+          CLANG_DIR=$(ls -d clang-r*/bin | head -1)
+          echo "CLANG_BIN=$GITHUB_WORKSPACE/clang-prebuilt/$CLANG_DIR" >> "$GITHUB_ENV"
+          "$GITHUB_WORKSPACE/clang-prebuilt/$CLANG_DIR/clang" --version | head -1
+
+      - name: Build qlenlen-227 K1
+        run: |
+          bash build-qlenlen.sh
+        env:
+          JOBS: "4"
+
+      - name: Verify artifacts exist
+        run: |
+          ls -lh work/
+          test -f "work/SM918B-SUSFS-K1-5.15.227-qlenlen-android13.zip"
+          test -f "work/SHA256SUMS-qlenlen-227"
+          unzip -l "work/SM918B-SUSFS-K1-5.15.227-qlenlen-android13.zip" | grep -E 'anykernel.sh|Image|META-INF'
+          sha256sum -c "work/SHA256SUMS-qlenlen-227"
+
+      - name: Upload kernel zips
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SM918B-SUSFS-kernels-5.15.227-qlenlen
+          path: |
+            work/SM918B-SUSFS-K*.zip
+            work/Image-k*-qlenlen-227
+          if-no-files-found: error
+
+      - name: Upload configs and logs
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SM918B-SUSFS-configs-logs-5.15.227-qlenlen
+          path: |
+            work/config-k*-qlenlen-227.txt
+            work/build-k*-qlenlen-227.log
+            work/SHA256SUMS-qlenlen-227
+            work/kernel_commit-qlenlen-227.txt
+            work/clang_version.txt
+          if-no-files-found: warn
