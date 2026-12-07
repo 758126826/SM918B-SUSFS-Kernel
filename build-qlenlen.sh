@@ -21,6 +21,8 @@ QLENLEN_LTS="8a373fca6d02456a5477d603336ff06779094691"
 QLENLEN_INTEGRATED="e68def91fdb7012ac057ed64afd02fdc4e283e7e"
 LTS_PATCH="$ROOT/patches/qlenlen-227-lts.patch.xz"
 INT_PATCH="$ROOT/patches/qlenlen-227-integration.patch.xz"
+BPF_FIX_PATCH="$ROOT/patches/fix-bpf-cgroup-storage-qlenlen.patch"
+# SHA-256：fix-bpf-cgroup-storage-qlenlen.patch ff833e1cef8cad3dbcdc49882526ed2e3b8dbca7214f92ec05e545d7b677f334
 # SHA-256（2026-12-07 生成时核对过）：
 #   qlenlen-227-lts.patch.xz         6a4f2176e73301c892696c7f07e67b1c0f0029a922a02544b0194006987af6c4
 #   qlenlen-227-integration.patch.xz ab838f0ffe7ce05eb4007e4d0f1ab88b6347219076ef919bcfb8da6ce6c33095
@@ -44,6 +46,8 @@ fi
 echo "== 补丁 SHA-256 核对 =="
 sha256sum "$LTS_PATCH" | grep -q "^6a4f2176e73301c892696c7f07e67b1c0f0029a922a02544b0194006987af6c4" || { echo "FAIL: lts 补丁 SHA-256 不对"; exit 1; }
 sha256sum "$INT_PATCH" | grep -q "^ab838f0ffe7ce05eb4007e4d0f1ab88b6347219076ef919bcfb8da6ce6c33095" || { echo "FAIL: integration 补丁 SHA-256 不对"; exit 1; }
+[ -f "$BPF_FIX_PATCH" ] || { echo "FAIL: 找不到 $BPF_FIX_PATCH"; exit 1; }
+sha256sum "$BPF_FIX_PATCH" | grep -q "^ff833e1cef8cad3dbcdc49882526ed2e3b8dbca7214f92ec05e545d7b677f334" || { echo "FAIL: bpf 修复补丁 SHA-256 不对"; exit 1; }
 
 # ---------- 1. 拉基线 197 ----------
 if [ ! -d "$SRC_DIR" ]; then
@@ -74,6 +78,12 @@ echo "== 只验不重复打：驱动、SUSFS、PR#1072、LOGI_RL 都在，缺一
 grep -q "DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled)" drivers/kernelsu/feature/sucompat.c || { echo "FAIL: PR #1072 没落盘"; exit 1; }
 grep -q "SUSFS_LOGI_RL" fs/susfs.c || { echo "FAIL: SUSFS_LOGI_RL 没修"; exit 1; }
 grep -q "config KSU_SUSFS" drivers/kernelsu/Kconfig || { echo "FAIL: 驱动里没有 KSU_SUSFS 菜单"; exit 1; }
+echo "== 打 bpf 修复补丁（Run #6：5.15.221 合并把 bpf_map_owner 加在 182 行，定义却留在 638 行） =="
+git apply --check -v "$BPF_FIX_PATCH" || { echo "FAIL: bpf 修复补丁打不上，停止"; exit 1; }
+git apply -v "$BPF_FIX_PATCH"
+grep -n "enum bpf_cgroup_storage_type" include/linux/bpf.h | head -1
+[ "$(grep -n 'enum bpf_cgroup_storage_type' include/linux/bpf.h | head -1 | cut -d: -f1)" -lt "$(grep -n 'struct bpf_map_owner' include/linux/bpf.h | head -1 | cut -d: -f1)" ] || { echo "FAIL: bpf 修复后定义还在使用后面"; exit 1; }
+echo "bpf 修复补丁已打上，定义在结构前面了"
 # change_curseg：qlenlen 树声明和调用都是 3 参数，不用打 209 修复补丁；核对一致即可
 grep -q "change_curseg" fs/f2fs/segment.c && echo "change_curseg 在，声明/调用一致性由编译验证"
 REJ=$(find . -name '*.rej' -o -name '*.orig' | wc -l)

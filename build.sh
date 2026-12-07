@@ -44,6 +44,10 @@ PR1072_PATCH="$ROOT/patches/1072-sucompat-static-key.patch"
 SUSFS_PATCH_189="$ROOT/patches/50_add_susfs_in_gki-android13-5.15-189.patch"
 #   209 修复补丁：只改 fs/f2fs/segment.c 两行（去掉三星 SEC 函数里多余的第三个参数 true），只对 209 生效
 FIX209_PATCH="$ROOT/patches/fix-change_curseg-209.patch"
+# Run #5/#6 修复（2026-12-07）：209 的 drivers/hid/hid-multitouch.c:457 有个从来没用过的变量
+#   struct hid_report_enum *rep_enum，-Werror 下报未使用变量而失败。删掉这行声明即可，
+#   那个变量在 mt_get_feature 里一次都没用过，删了功能不变；上游新版本也是删掉的。
+FIX209_HID_PATCH="$ROOT/patches/fix-hid-multitouch-rep_enum-209.patch"
 # Run #4 修复（见 work/RUN4_FIX_2026-12-07.md）：
 #   SUSFS 日志宏缺失补丁：susfs4ksu v2.4.0 的 fs/susfs.c 里，#else 分支（CONFIG_KSU_SUSFS_ENABLE_LOG 关时）
 #   只把 SUSFS_LOGI / SUSFS_LOGE 定义成空操作，漏了 SUSFS_LOGI_RL / SUSFS_LOGE_RL；
@@ -176,6 +180,11 @@ apply_patch() {
     [ -f "$FIX209_PATCH" ] || { echo "FAIL: 找不到 209 修复补丁 $FIX209_PATCH"; exit 1; }
     git apply --check -v "$FIX209_PATCH" || { echo "FAIL: change_curseg 修复补丁打不上，停止"; exit 1; }
     git apply -v "$FIX209_PATCH"
+    echo "== 打 209 hid-multitouch 修复补丁（Run #5/#6：rep_enum 未使用变量，-Werror） =="
+    [ -f "$FIX209_HID_PATCH" ] || { echo "FAIL: 找不到 209 hid 修复补丁 $FIX209_HID_PATCH"; exit 1; }
+    git apply --check -v "$FIX209_HID_PATCH" || { echo "FAIL: hid-multitouch 修复补丁打不上，停止"; exit 1; }
+    git apply -v "$FIX209_HID_PATCH"
+    grep -q "struct hid_report_enum \*rep_enum" drivers/hid/hid-multitouch.c && { echo "FAIL: hid 修复补丁打完后 rep_enum 还在"; exit 1; }
   fi
   echo "== 打 SUSFS 日志宏补丁（Run #4：SUSFS_LOGI_RL 未声明） =="
   [ -f "$FIX_SUSFS_LOG_PATCH" ] || { echo "FAIL: 找不到 SUSFS 日志补丁 $FIX_SUSFS_LOG_PATCH"; exit 1; }
