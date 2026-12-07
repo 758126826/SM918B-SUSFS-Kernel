@@ -184,7 +184,10 @@ apply_patch() {
     [ -f "$FIX209_HID_PATCH" ] || { echo "FAIL: 找不到 209 hid 修复补丁 $FIX209_HID_PATCH"; exit 1; }
     git apply --check -v "$FIX209_HID_PATCH" || { echo "FAIL: hid-multitouch 修复补丁打不上，停止"; exit 1; }
     git apply -v "$FIX209_HID_PATCH"
-    grep -q "struct hid_report_enum \*rep_enum" drivers/hid/hid-multitouch.c && { echo "FAIL: hid 修复补丁打完后 rep_enum 还在"; exit 1; }
+    # 自检修法（Run #7 教训）：原来 grep 整文件，文件里 1577 行还有另一个同名声明，
+    # 那个是正常在用的（1584-1585 行用它），所以整文件 grep 永远会找到、误判失败。
+    # 只查 mt_get_feature 这个函数体（454-457 行那处），里面不该再有 rep_enum。
+    sed -n '/^static void mt_get_feature/,/^}/p' drivers/hid/hid-multitouch.c | grep -q "rep_enum" && { echo "FAIL: hid 修复补丁打完后 mt_get_feature 里 rep_enum 还在"; exit 1; }
   fi
   echo "== 打 SUSFS 日志宏补丁（Run #4：SUSFS_LOGI_RL 未声明） =="
   [ -f "$FIX_SUSFS_LOG_PATCH" ] || { echo "FAIL: 找不到 SUSFS 日志补丁 $FIX_SUSFS_LOG_PATCH"; exit 1; }
