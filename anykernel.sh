@@ -2,6 +2,7 @@
 ## osm0sis @ xda-developers
 
 ### AnyKernel setup
+# global properties
 properties() { '
 kernel.string=SM-S918B 5.15.178-android13-8-31998796-abS918BXXS8EZA1 + SukiSU builtin + SUSFS
 do.devicecheck=1
@@ -9,6 +10,7 @@ do.modules=0
 do.systemless=1
 do.cleanup=1
 do.verbose=1
+do.cleanuponabort=0
 device.name1=dm3q
 device.name2=SM-S918B
 device.name3=
@@ -17,34 +19,90 @@ device.name5=
 supported.versions=
 supported.patchlevels=
 supported.vendorpatchlevels=
-'; }
+'; } # end properties
+
 
 ### AnyKernel install
 ## boot files attributes
 boot_attributes() {
 set_perm_recursive 0 0 755 644 $RAMDISK/*;
 set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
-}
+} # end attributes
 
-## end properties
+# boot shell variables
+BLOCK=BOOT;
+IS_SLOT_DEVICE=1;
+RAMDISK_COMPRESSION=auto;
+PATCH_VBMETA_FLAG=auto;
 
-# boot partition
-BLOCK=BOOT
-IS_SLOT_DEVICE=1
-RAMDISK_COMPRESSION=auto
-PATCH_VBMETA_FLAG=auto
-
-## boot installation — 关键：下面这三行是真正刷内核的动作，缺了任何一行，AK3 都只打印 Done! 但什么都不写。
-## . tools/ak3-core.sh：先导入 AK3 核心函数库（DO NOT REMOVE）。dump_boot/write_boot/ui_print 等函数都定义在这里；
-## 不先 source 它，dump_boot/write_boot 就报 "not found"（2026-12-07 15:25 的日志就是这个错，第一次修只加了调用、漏了这一行）。
-## dump_boot：把手机当前 boot 镜像拷出来、解开（保留原厂 ramdisk/DTB，只换内核）。
-## write_boot：把新内核打包进 boot 镜像、写回 boot 分区。K1 不改 ramdisk，所以两行连着写。
+# import functions/variables and setup patching - see for reference (DO NOT REMOVE)
 . tools/ak3-core.sh;
 
-dump_boot;
+# boot install
+dump_boot; # use split_boot to skip ramdisk unpack, e.g. for devices with init_boot ramdisk
 
-write_boot;
-## end boot installation
+write_boot; # use flash_boot to skip ramdisk repack, e.g. for devices with init_boot ramdisk
+## end boot install
+
+
+## init_boot files attributes
+#init_boot_attributes() {
+#set_perm_recursive 0 0 755 644 $RAMDISK/*;
+#set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
+#} # end attributes
+
+# init_boot shell variables
+#BLOCK=init_boot;
+#IS_SLOT_DEVICE=1;
+#RAMDISK_COMPRESSION=auto;
+#PATCH_VBMETA_FLAG=auto;
+
+# reset for init_boot patching
+#reset_ak;
+
+# init_boot install
+#dump_boot; # unpack ramdisk since it is the new first stage init ramdisk where overlay.d must go
+
+#write_boot;
+## end init_boot install
+
+
+## vendor_kernel_boot shell variables
+#BLOCK=vendor_kernel_boot;
+#IS_SLOT_DEVICE=1;
+#RAMDISK_COMPRESSION=auto;
+#PATCH_VBMETA_FLAG=auto;
+
+# reset for vendor_kernel_boot patching
+#reset_ak;
+
+# vendor_kernel_boot install
+#split_boot; # skip unpack/repack ramdisk, e.g. for dtb on devices with hdr v4 and vendor_kernel_boot
+
+#flash_boot;
+## end vendor_kernel_boot install
+
+
+## vendor_boot files attributes
+#vendor_boot_attributes() {
+#set_perm_recursive 0 0 755 644 $RAMDISK/*;
+#set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
+#} # end attributes
+
+# vendor_boot shell variables
+#BLOCK=vendor_boot;
+#IS_SLOT_DEVICE=1;
+#RAMDISK_COMPRESSION=auto;
+#PATCH_VBMETA_FLAG=auto;
+
+# reset for vendor_boot patching
+#reset_ak;
+
+# vendor_boot install
+#dump_boot; # use split_boot to skip ramdisk unpack, e.g. for dtb on devices with hdr v4 but no vendor_kernel_boot
+
+#write_boot; # use flash_boot to skip ramdisk repack, e.g. for dtb on devices with hdr v4 but no vendor_kernel_boot
+## end vendor_boot install
 
 ## K3：安装开机 uname 固化脚本（M7）
 ## K3 的 zip 里带 service.d/susfs_uname_fixed.sh；刷机时把它装到 /data/adb/service.d/ 并设 0755。
