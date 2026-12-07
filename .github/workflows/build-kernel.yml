@@ -18,6 +18,11 @@ on:
         default: "k1"
         type: choice
         options: [k1, all]
+      diag:
+        description: "诊断模式：只编 qlenlen-227，用 -k 一次收集全部编译错误，不出包"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   build:
@@ -180,6 +185,7 @@ jobs:
           bash build-qlenlen.sh
         env:
           JOBS: "2"
+          QLENLEN_DIAG: ${{ inputs.diag }}
 
       - name: Verify artifacts exist
         run: |
@@ -208,6 +214,7 @@ jobs:
           path: |
             work/config-k*-qlenlen-227.txt
             work/build-k*-qlenlen-227.log
+            work/diag-errors-*.txt
             work/SHA256SUMS-qlenlen-227
             work/kernel_commit-qlenlen-227.txt
             work/clang_version.txt
