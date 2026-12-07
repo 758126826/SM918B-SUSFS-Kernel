@@ -123,6 +123,8 @@ jobs:
             work/kernel_commit-${{ matrix.version }}.txt
             work/sukisu_commit.txt
             work/clang_version.txt
+            work/Module.symvers-*-${{ matrix.version }}
+            work/System.map-*-${{ matrix.version }}
           if-no-files-found: warn
 
   # qlenlen-227（方案 B'，见 work/BUILD_QLENLEN_227_2026-12-07.md）：
@@ -218,4 +220,6 @@ jobs:
             work/SHA256SUMS-qlenlen-227
             work/kernel_commit-qlenlen-227.txt
             work/clang_version.txt
+            work/Module.symvers-*-qlenlen-227
+            work/System.map-*-qlenlen-227
           if-no-files-found: warn
