@@ -26,7 +26,7 @@ BPF_FIX_PATCH="$ROOT/patches/fix-bpf-cgroup-storage-qlenlen.patch"
 MERGE_MEMBERS_PATCH="$ROOT/patches/fix-qlenlen-merge-members.patch"
 # SHA-256：fix-qlenlen-merge-members.patch 97834f953ffdf4dacb4ebefa0d8049b10cb823be2e8337343409a0fbacbeaa90
 RMAP_FIX_PATCH="$ROOT/patches/fix-qlenlen-rmap-decl-after-stmt.patch"
-# SHA-256：fix-qlenlen-rmap-decl-after-stmt.patch bacb940a26c3fb7a5009fde06777260a0611e67d26da15f07f9913703dc24eac
+# SHA-256：fix-qlenlen-rmap-decl-after-stmt.patch 568b0d12f8cfa086d55333556c5954722aafcc0ea4d50de3fb7573906323f420
 # SHA-256（2026-12-07 生成时核对过）：
 #   qlenlen-227-lts.patch.xz         6a4f2176e73301c892696c7f07e67b1c0f0029a922a02544b0194006987af6c4
 #   qlenlen-227-integration.patch.xz ab838f0ffe7ce05eb4007e4d0f1ab88b6347219076ef919bcfb8da6ce6c33095
@@ -55,7 +55,7 @@ sha256sum "$BPF_FIX_PATCH" | grep -q "^ff833e1cef8cad3dbcdc49882526ed2e3b8dbca72
 [ -f "$MERGE_MEMBERS_PATCH" ] || { echo "FAIL: 找不到 $MERGE_MEMBERS_PATCH"; exit 1; }
 sha256sum "$MERGE_MEMBERS_PATCH" | grep -q "^97834f953ffdf4dacb4ebefa0d8049b10cb823be2e8337343409a0fbacbeaa90" || { echo "FAIL: 合并成员修复补丁 SHA-256 不对"; exit 1; }
 [ -f "$RMAP_FIX_PATCH" ] || { echo "FAIL: 找不到 $RMAP_FIX_PATCH"; exit 1; }
-sha256sum "$RMAP_FIX_PATCH" | grep -q "^bacb940a26c3fb7a5009fde06777260a0611e67d26da15f07f9913703dc24eac" || { echo "FAIL: rmap 修复补丁 SHA-256 不对"; exit 1; }
+sha256sum "$RMAP_FIX_PATCH" | grep -q "^568b0d12f8cfa086d55333556c5954722aafcc0ea4d50de3fb7573906323f420" || { echo "FAIL: rmap 修复补丁 SHA-256 不对"; exit 1; }
 
 # ---------- 1. 拉基线 197 ----------
 if [ ! -d "$SRC_DIR" ]; then
