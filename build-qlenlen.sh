@@ -67,6 +67,8 @@ SNDUSBDECL_FIX_PATCH="$ROOT/patches/fix-qlenlen-snd-usb-clock-ref-decl.patch"
 # SHA-256：fix-qlenlen-snd-usb-clock-ref-decl.patch 958f3a10c61b0d61ed39dcfab1aae93b1b522646cbecee9077549fc7c5d3a817
 SNDUSBUNUSED_FIX_PATCH="$ROOT/patches/fix-qlenlen-snd-usb-init-sample-rate-unused.patch"
 # SHA-256：fix-qlenlen-snd-usb-init-sample-rate-unused.patch af6cb6b02b80b47ddda1685e3b6eb060178fb15c22f71a1db733604ffea6dc1c
+SNDUSBINC_FIX_PATCH="$ROOT/patches/fix-qlenlen-snd-usb-implicit-pcm-include.patch"
+# SHA-256：fix-qlenlen-snd-usb-implicit-pcm-include.patch c4558ed523beca12df86b57c815b757e435b0d84de6d6b220217b53aac4d1862
 # SHA-256（2026-12-07 生成时核对过）：
 #   qlenlen-227-lts.patch.xz         6a4f2176e73301c892696c7f07e67b1c0f0029a922a02544b0194006987af6c4
 #   qlenlen-227-integration.patch.xz ab838f0ffe7ce05eb4007e4d0f1ab88b6347219076ef919bcfb8da6ce6c33095
@@ -136,6 +138,8 @@ sha256sum "$SNDUSB_FIX_PATCH" | grep -q "^a9c1da4e35f1b0dc823f694ba9d6923b06660a
 sha256sum "$SNDUSBDECL_FIX_PATCH" | grep -q "^958f3a10c61b0d61ed39dcfab1aae93b1b522646cbecee9077549fc7c5d3a817" || { echo "FAIL: snd-usb clock-ref 前置声明补丁 SHA-256 不对"; exit 1; }
 [ -f "$SNDUSBUNUSED_FIX_PATCH" ] || { echo "FAIL: 找不到 $SNDUSBUNUSED_FIX_PATCH"; exit 1; }
 sha256sum "$SNDUSBUNUSED_FIX_PATCH" | grep -q "^af6cb6b02b80b47ddda1685e3b6eb060178fb15c22f71a1db733604ffea6dc1c" || { echo "FAIL: snd-usb init_sample_rate 删除补丁 SHA-256 不对"; exit 1; }
+[ -f "$SNDUSBINC_FIX_PATCH" ] || { echo "FAIL: 找不到 $SNDUSBINC_FIX_PATCH"; exit 1; }
+sha256sum "$SNDUSBINC_FIX_PATCH" | grep -q "^c4558ed523beca12df86b57c815b757e435b0d84de6d6b220217b53aac4d1862" || { echo "FAIL: snd-usb implicit pcm include 补丁 SHA-256 不对"; exit 1; }
 
 # ---------- 1. 拉基线 197 ----------
 if [ ! -d "$SRC_DIR" ]; then
@@ -301,6 +305,11 @@ git apply -v "$SNDUSBUNUSED_FIX_PATCH"
 grep -q "[^_]init_sample_rate" sound/usb/endpoint.c && { echo "FAIL: endpoint.c 里 init_sample_rate 还在"; exit 1; }
 grep -q "snd_usb_init_sample_rate" sound/usb/endpoint.c || { echo "FAIL: endpoint.c 里 snd_usb_init_sample_rate 调用丢了"; exit 1; }
 echo "snd-usb init_sample_rate 删除补丁已打上"
+echo "== 打 snd-usb implicit pcm include 补丁（Run #25：P7 让 implicit.c 调 pcm.h 里声明的 snd_usb_pcm_has_fixed_rate，但 qlenlen 的 implicit.c 没引 pcm.h，合并时丢了；按上游顺序补上） =="
+git apply --check -v "$SNDUSBINC_FIX_PATCH" || { echo "FAIL: snd-usb implicit pcm include 补丁打不上，停止"; exit 1; }
+git apply -v "$SNDUSBINC_FIX_PATCH"
+grep -q '#include "pcm.h"' sound/usb/implicit.c || { echo "FAIL: implicit.c 里 pcm.h 没引进来"; exit 1; }
+echo "snd-usb implicit pcm include 补丁已打上"
 # change_curseg：qlenlen 树声明和调用都是 3 参数，不用打 209 修复补丁；核对一致即可
 grep -q "change_curseg" fs/f2fs/segment.c && echo "change_curseg 在，声明/调用一致性由编译验证"
 REJ=$(find . -name '*.rej' -o -name '*.orig' | wc -l)
