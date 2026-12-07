@@ -39,9 +39,12 @@ PATCH_VBMETA_FLAG=auto;
 . tools/ak3-core.sh;
 
 # boot install
-dump_boot; # use split_boot to skip ramdisk unpack, e.g. for devices with init_boot ramdisk
+# S23 Ultra 的 boot 分区里没有 ramdisk（boot.img 的 RAMDISK_SZ=0，ramdisk 在 init_boot 分区里），
+# 所以不能用 dump_boot/write_boot（它们会去解包/重打包一个不存在的 ramdisk，报 "No ramdisk found to unpack" 中止）。
+# 改用官方模板注释里写的那对：split_boot 只拆 boot 镜像不解 ramdisk，flash_boot 只重建刷入不重打包 ramdisk。
+split_boot;
 
-write_boot; # use flash_boot to skip ramdisk repack, e.g. for devices with init_boot ramdisk
+flash_boot;
 ## end boot install
 
 
