@@ -1,0 +1,12 @@
+diff --git a/sound/usb/implicit.c b/sound/usb/implicit.c
+index fcfd072b6..77f06da93 100644
+--- a/sound/usb/implicit.c
++++ b/sound/usb/implicit.c
+@@ -15,6 +15,7 @@
+ #include "usbaudio.h"
+ #include "card.h"
+ #include "helper.h"
++#include "pcm.h"
+ #include "implicit.h"
+ 
+ enum {
