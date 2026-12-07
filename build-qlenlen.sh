@@ -49,6 +49,20 @@ CTL_FIX_PATCH="$ROOT/patches/fix-qlenlen-snd-ctl-fasync.patch"
 # SHA-256：fix-qlenlen-snd-ctl-fasync.patch 29e7d7ffcf5923d40b326a1f46eddd2f1c0f80b5704373c850ef8d8ef2d811d6
 HID_FIX_PATCH="$ROOT/patches/fix-qlenlen-f-accessory-hid.patch"
 # SHA-256：fix-qlenlen-f-accessory-hid.patch 1703281bebb2584e4943e5ef914a8e23d4d6f92429178f22448ffe167a8c36e4
+I2C_FIX_PATCH="$ROOT/patches/fix-qlenlen-i2c-debugfs.patch"
+# SHA-256：fix-qlenlen-i2c-debugfs.patch 04da171f5d2c99b9713e95213adceff8eb091caac0bdacbe97c84d42ad6a453a
+DMVERITY_FIX_PATCH="$ROOT/patches/fix-qlenlen-dm-verity-debug-atomic.patch"
+# SHA-256：fix-qlenlen-dm-verity-debug-atomic.patch 713bf20c6b449c09cf21659f671d2bbe886d9eb375968594534d162fb5fe6f22
+RPMSG_FIX_PATCH="$ROOT/patches/fix-qlenlen-rpmsg-driver-override-const.patch"
+# SHA-256：fix-qlenlen-rpmsg-driver-override-const.patch 2df7ffaaa89aa8c9f671100b6ba94435a70c53308ee060abd3682cb6d45aaf45
+ROUTE_FIX_PATCH="$ROOT/patches/fix-qlenlen-route-unused-label.patch"
+# SHA-256：fix-qlenlen-route-unused-label.patch 853a11db30def4cbe35a66d8b9afc99ae7e0bb2d23e799fdec60e5d4bfcd8d34
+IP6TUNNEL_FIX_PATCH="$ROOT/patches/fix-qlenlen-ip6-tunnel-dev-stats.patch"
+# SHA-256：fix-qlenlen-ip6-tunnel-dev-stats.patch 5196b4bb70172e72ef7cf201abb1f8c62d02a19245cd548fd5255cfb9fd7776c
+SCTP_FIX_PATCH="$ROOT/patches/fix-qlenlen-sctp-init-member.patch"
+# SHA-256：fix-qlenlen-sctp-init-member.patch 355b8b1513df088d385a8c30847a2d175f983898ea01535a2dee6ba850510885
+SNDUSB_FIX_PATCH="$ROOT/patches/fix-qlenlen-snd-usb-clock-ref.patch"
+# SHA-256：fix-qlenlen-snd-usb-clock-ref.patch a9c1da4e35f1b0dc823f694ba9d6923b06660a3ef763bb7a11f7114e2b5b19b1
 # SHA-256（2026-12-07 生成时核对过）：
 #   qlenlen-227-lts.patch.xz         6a4f2176e73301c892696c7f07e67b1c0f0029a922a02544b0194006987af6c4
 #   qlenlen-227-integration.patch.xz ab838f0ffe7ce05eb4007e4d0f1ab88b6347219076ef919bcfb8da6ce6c33095
@@ -100,6 +114,20 @@ sha256sum "$SND_FIX_PATCH" | grep -q "^b202ea66e00fe288123411c8b77fcb675ea6e5506
 sha256sum "$CTL_FIX_PATCH" | grep -q "^29e7d7ffcf5923d40b326a1f46eddd2f1c0f80b5704373c850ef8d8ef2d811d6" || { echo "FAIL: snd control 修复补丁 SHA-256 不对"; exit 1; }
 [ -f "$HID_FIX_PATCH" ] || { echo "FAIL: 找不到 $HID_FIX_PATCH"; exit 1; }
 sha256sum "$HID_FIX_PATCH" | grep -q "^1703281bebb2584e4943e5ef914a8e23d4d6f92429178f22448ffe167a8c36e4" || { echo "FAIL: f_accessory hid 修复补丁 SHA-256 不对"; exit 1; }
+[ -f "$I2C_FIX_PATCH" ] || { echo "FAIL: 找不到 $I2C_FIX_PATCH"; exit 1; }
+sha256sum "$I2C_FIX_PATCH" | grep -q "^04da171f5d2c99b9713e95213adceff8eb091caac0bdacbe97c84d42ad6a453a" || { echo "FAIL: i2c debugfs 修复补丁 SHA-256 不对"; exit 1; }
+[ -f "$DMVERITY_FIX_PATCH" ] || { echo "FAIL: 找不到 $DMVERITY_FIX_PATCH"; exit 1; }
+sha256sum "$DMVERITY_FIX_PATCH" | grep -q "^713bf20c6b449c09cf21659f671d2bbe886d9eb375968594534d162fb5fe6f22" || { echo "FAIL: dm-verity debug atomic 修复补丁 SHA-256 不对"; exit 1; }
+[ -f "$RPMSG_FIX_PATCH" ] || { echo "FAIL: 找不到 $RPMSG_FIX_PATCH"; exit 1; }
+sha256sum "$RPMSG_FIX_PATCH" | grep -q "^2df7ffaaa89aa8c9f671100b6ba94435a70c53308ee060abd3682cb6d45aaf45" || { echo "FAIL: rpmsg 修复补丁 SHA-256 不对"; exit 1; }
+[ -f "$ROUTE_FIX_PATCH" ] || { echo "FAIL: 找不到 $ROUTE_FIX_PATCH"; exit 1; }
+sha256sum "$ROUTE_FIX_PATCH" | grep -q "^853a11db30def4cbe35a66d8b9afc99ae7e0bb2d23e799fdec60e5d4bfcd8d34" || { echo "FAIL: route 修复补丁 SHA-256 不对"; exit 1; }
+[ -f "$IP6TUNNEL_FIX_PATCH" ] || { echo "FAIL: 找不到 $IP6TUNNEL_FIX_PATCH"; exit 1; }
+sha256sum "$IP6TUNNEL_FIX_PATCH" | grep -q "^5196b4bb70172e72ef7cf201abb1f8c62d02a19245cd548fd5255cfb9fd7776c" || { echo "FAIL: ip6_tunnel 修复补丁 SHA-256 不对"; exit 1; }
+[ -f "$SCTP_FIX_PATCH" ] || { echo "FAIL: 找不到 $SCTP_FIX_PATCH"; exit 1; }
+sha256sum "$SCTP_FIX_PATCH" | grep -q "^355b8b1513df088d385a8c30847a2d175f983898ea01535a2dee6ba850510885" || { echo "FAIL: sctp 修复补丁 SHA-256 不对"; exit 1; }
+[ -f "$SNDUSB_FIX_PATCH" ] || { echo "FAIL: 找不到 $SNDUSB_FIX_PATCH"; exit 1; }
+sha256sum "$SNDUSB_FIX_PATCH" | grep -q "^a9c1da4e35f1b0dc823f694ba9d6923b06660a3ef763bb7a11f7114e2b5b19b1" || { echo "FAIL: snd-usb clock-ref 修复补丁 SHA-256 不对"; exit 1; }
 
 # ---------- 1. 拉基线 197 ----------
 if [ ! -d "$SRC_DIR" ]; then
@@ -211,6 +239,49 @@ git apply --check -v "$HID_FIX_PATCH" || { echo "FAIL: f_accessory hid 修复补
 git apply -v "$HID_FIX_PATCH"
 grep -q "hid_report_raw_event(hid->hid, HID_INPUT_REPORT, req->buf, length, length, 1);" drivers/usb/gadget/function/f_accessory.c || { echo "FAIL: f_accessory.c 里 hid_report_raw_event 没改成 6 参数"; exit 1; }
 echo "f_accessory hid 修复补丁已打上"
+echo "== 打 i2c debugfs 修复补丁（Run #22 诊断：i2c_adapter 缺 debugfs 成员，缺 debugfs.h 引用和 i2c_debugfs_root） =="
+git apply --check -v "$I2C_FIX_PATCH" || { echo "FAIL: i2c debugfs 修复补丁打不上，停止"; exit 1; }
+git apply -v "$I2C_FIX_PATCH"
+grep -q "struct dentry \*debugfs;" include/linux/i2c.h || { echo "FAIL: i2c.h 里 debugfs 成员没加上"; exit 1; }
+grep -q 'i2c_debugfs_root = debugfs_create_dir("i2c", NULL);' drivers/i2c/i2c-core-base.c || { echo "FAIL: i2c-core-base.c 里 debugfs_create_dir 没加上"; exit 1; }
+echo "i2c debugfs 修复补丁已打上"
+echo "== 打 dm-verity debug atomic 修复补丁（Run #22 诊断：corrupted_errs 是 atomic_t，不能直接比较和自增） =="
+git apply --check -v "$DMVERITY_FIX_PATCH" || { echo "FAIL: dm-verity debug atomic 修复补丁打不上，停止"; exit 1; }
+git apply -v "$DMVERITY_FIX_PATCH"
+grep -q "atomic_read(&v->corrupted_errs)" drivers/md/dm-verity-debug.c || { echo "FAIL: dm-verity-debug.c 里 atomic_read 没改上"; exit 1; }
+grep -q "atomic_inc(&v->corrupted_errs);" drivers/md/dm-verity-debug.c || { echo "FAIL: dm-verity-debug.c 里 atomic_inc 没改上"; exit 1; }
+echo "dm-verity debug atomic 修复补丁已打上"
+echo "== 打 rpmsg const 修复补丁（Run #22 诊断：driver_override 应为 const char *，上游已改） =="
+git apply --check -v "$RPMSG_FIX_PATCH" || { echo "FAIL: rpmsg 修复补丁打不上，停止"; exit 1; }
+git apply -v "$RPMSG_FIX_PATCH"
+grep -q "const char \*driver_override;" include/linux/rpmsg.h || { echo "FAIL: rpmsg.h 里 driver_override 没改成 const"; exit 1; }
+echo "rpmsg const 修复补丁已打上"
+echo "== 打 route unused-label 修复补丁（Run #22 诊断：CONFIG_IP_ROUTE_MULTIPATH 没开时 out: 标签没人用；只把标签包进条件编译，不改行为） =="
+git apply --check -v "$ROUTE_FIX_PATCH" || { echo "FAIL: route 修复补丁打不上，停止"; exit 1; }
+git apply -v "$ROUTE_FIX_PATCH"
+sed -n '/update_or_create_fnhe(nhc, fl4->daddr, 0, mtu, lock,/,/rcu_read_unlock/p' net/ipv4/route.c | grep -q "#ifdef CONFIG_IP_ROUTE_MULTIPATH" || { echo "FAIL: route.c 里 out: 标签没包进条件编译"; exit 1; }
+echo "route unused-label 修复补丁已打上"
+echo "== 打 ip6_tunnel DEV_STATS 修复补丁（Run #22 诊断：netdevice.h 缺 NET_DEV_STAT/DEV_STATS 宏，ip6_tunnel.c 缺 nh 声明和赋值；照抄上游） =="
+git apply --check -v "$IP6TUNNEL_FIX_PATCH" || { echo "FAIL: ip6_tunnel 修复补丁打不上，停止"; exit 1; }
+git apply -v "$IP6TUNNEL_FIX_PATCH"
+grep -q "NET_DEV_STAT(rx_packets);" include/linux/netdevice.h || { echo "FAIL: netdevice.h 里 NET_DEV_STAT 没改上"; exit 1; }
+grep -q "#define DEV_STATS_INC" include/linux/netdevice.h || { echo "FAIL: netdevice.h 里 DEV_STATS_INC 没加上"; exit 1; }
+grep -q "int nh, err;" net/ipv6/ip6_tunnel.c || { echo "FAIL: ip6_tunnel.c 里 int nh 声明没加上"; exit 1; }
+grep -q "nh = skb_network_header(skb) - skb->head;" net/ipv6/ip6_tunnel.c || { echo "FAIL: ip6_tunnel.c 里 nh 赋值没加上"; exit 1; }
+echo "ip6_tunnel DEV_STATS 修复补丁已打上"
+echo "== 打 sctp init 成员修复补丁（Run #22 诊断：struct ip_ct_sctp 缺 init[IP_CT_DIR_MAX] 成员，上游有） =="
+git apply --check -v "$SCTP_FIX_PATCH" || { echo "FAIL: sctp 修复补丁打不上，停止"; exit 1; }
+git apply -v "$SCTP_FIX_PATCH"
+grep -q "u8 init\[IP_CT_DIR_MAX\];" include/linux/netfilter/nf_conntrack_sctp.h || { echo "FAIL: nf_conntrack_sctp.h 里 init 成员没加上"; exit 1; }
+echo "sctp init 成员修复补丁已打上"
+echo "== 打 snd-usb clock-ref 修复补丁（Run #22 诊断：声卡 USB 时钟引用特性只剩调用、定义丢了；把上游的 clock_ref 机制整个移植回来） =="
+git apply --check -v "$SNDUSB_FIX_PATCH" || { echo "FAIL: snd-usb clock-ref 修复补丁打不上，停止"; exit 1; }
+git apply -v "$SNDUSB_FIX_PATCH"
+grep -q "struct snd_usb_clock_ref \*clock_ref;" sound/usb/card.h || { echo "FAIL: card.h 里 clock_ref 成员没加上"; exit 1; }
+grep -q "QUIRK_FLAG_FIXED_RATE" sound/usb/usbaudio.h || { echo "FAIL: usbaudio.h 里 QUIRK_FLAG_FIXED_RATE 没加上"; exit 1; }
+grep -q "update_clock_ref_rate" sound/usb/endpoint.c || { echo "FAIL: endpoint.c 里 update_clock_ref_rate 没加上"; exit 1; }
+grep -q "snd_usb_pcm_has_fixed_rate" sound/usb/pcm.c || { echo "FAIL: pcm.c 里 snd_usb_pcm_has_fixed_rate 没加上"; exit 1; }
+echo "snd-usb clock-ref 修复补丁已打上"
 # change_curseg：qlenlen 树声明和调用都是 3 参数，不用打 209 修复补丁；核对一致即可
 grep -q "change_curseg" fs/f2fs/segment.c && echo "change_curseg 在，声明/调用一致性由编译验证"
 REJ=$(find . -name '*.rej' -o -name '*.orig' | wc -l)
@@ -240,6 +311,10 @@ clang --version | head -1 | tee "$WORKDIR/clang_version.txt"
 ld.lld --version | head -1
 export KBUILD_BUILD_VERSION=1
 export KBUILD_BUILD_TIMESTAMP="Mon Jan 5 06:08:27 UTC 2026"
+# vermagic 修复（2026-12-07：末尾多一个 + 会导致 366 个原厂模块全加载失败；
+# 三星 scripts/setlocalversion 在 LOCALVERSION 这个 make 变量没设、且树不在带 tag 的干净提交上时会自动补 +；
+# CI 是 git init 之后单提交 baseline，没有任何 tag，所以每次都中招；设成空串也算“已设”，脚本就不补 + 了）
+export LOCALVERSION=
 
 # ---------- 4. 配置（已在树里，照常跑一遍，幂等） ----------
 CFG="arch/arm64/configs/$DEFCONFIG"
@@ -268,7 +343,7 @@ fi
 build_one() {
   local tag="$1"
   echo "===== 编 $tag（qlenlen-227） ====="
-  make ARCH=arm64 O="out-$tag" "$DEFCONFIG" -j"$JOBS"
+  make ARCH=arm64 O="out-$tag" LOCALVERSION= "$DEFCONFIG" -j"$JOBS"
   grep -q "CONFIG_KSU=y" "out-$tag/.config" || { echo "FAIL: $tag 里没有 CONFIG_KSU"; exit 1; }
   grep -q "CONFIG_KSU_SUSFS=y" "out-$tag/.config" || { echo "FAIL: $tag 里没有 CONFIG_KSU_SUSFS=y"; exit 1; }
   grep -q "CONFIG_MODULE_SIG_FORCE=y" "out-$tag/.config" && { echo "FAIL: $tag 里 MODULE_SIG_FORCE 还是 y"; exit 1; }
@@ -283,7 +358,7 @@ build_one() {
     echo "诊断模式结束（make 退出码 $diag_rc），不打包、不出包。"
     exit 1
   fi
-  make ARCH=arm64 O="out-$tag" -j"$JOBS" 2>&1 | tee "$WORKDIR/build-$tag-qlenlen-227.log"
+  make ARCH=arm64 O="out-$tag" LOCALVERSION= -j"$JOBS" 2>&1 | tee "$WORKDIR/build-$tag-qlenlen-227.log"
   cp "out-$tag/.config" "$WORKDIR/config-$tag-qlenlen-227.txt"
   cp "out-$tag/arch/arm64/boot/Image" "$WORKDIR/Image-$tag-qlenlen-227"
   # 符号 CRC 对照（2026-12-07：为刷前核对 vendor_dlkm 的 .ko 用；Module.symvers 是带 CRC 的符号表，System.map 只有地址没有 CRC）
@@ -296,6 +371,9 @@ build_one() {
   nm "out-$tag/vmlinux" | grep -q 'susfs' || { echo "FAIL: $tag 无 SUSFS 符号"; exit 1; }
   nm "out-$tag/vmlinux" | grep -qi ' ksu_' || { echo "FAIL: $tag 无 KSU 符号"; exit 1; }
   strings "$WORKDIR/Image-$tag-qlenlen-227" | grep -q "$STOCK_REL" || { echo "FAIL: $tag 版本串不对，应为 $STOCK_REL"; exit 1; }
+  # vermagic 硬检查（2026-12-07：末尾多一个 + 会导致 366 个原厂模块全加载失败；带 + 的直接失败，不许出包）
+  strings "$WORKDIR/Image-$tag-qlenlen-227" | grep -qF "5.15.178-android13-8-31998796-abS918BXXS8EZA1 SMP preempt mod_unload modversions aarch64" || { echo "FAIL: $tag 的 vermagic 不是原厂串，停止"; exit 1; }
+  strings "$WORKDIR/Image-$tag-qlenlen-227" | grep -q "5\.15\.178-android13-8-31998796-abS918BXXS8EZA1+" && { echo "FAIL: $tag 的 vermagic 末尾带 +，模块加载会失败，停止"; exit 1; }
   echo "OK: $tag 自检通过"
 }
 

@@ -295,17 +295,23 @@ guard_k2_config() {
 }
 export KBUILD_BUILD_VERSION=1
 export KBUILD_BUILD_TIMESTAMP="Mon Jan 5 06:08:27 UTC 2026"
+# vermagic 修复（2026-12-07：末尾多一个 + 会导致 366 个原厂模块全加载失败）。
+# 三星 scripts/setlocalversion 的 elif 分支里：CONFIG_LOCALVERSION_AUTO 关了也没用，
+# 只要 LOCALVERSION 这个 make 变量没设、且树不在一个带 tag 的干净提交上，就会补一个 +。
+# 我们的 CI 是 git init 之后单提交 baseline，没有任何 tag，所以每次都中招。
+# 把 LOCALVERSION 设成空串也算“已设”，脚本就不补 + 了。
+export LOCALVERSION=
 
 build_one() {
   local tag="$1"
   echo "===== 编 $tag（5.15.$KERNEL_VERSION） ====="
-  make ARCH=arm64 O="out-$tag" "$DEFCONFIG" -j"$JOBS"
+  make ARCH=arm64 O="out-$tag" LOCALVERSION= "$DEFCONFIG" -j"$JOBS"
   echo "== $tag .config 检查（方案 A） =="
   grep "CONFIG_KSU_SUSFS" "out-$tag/.config" || true
   grep -q "CONFIG_KSU=y" "out-$tag/.config" || { echo "FAIL: $tag 里没有 CONFIG_KSU，方案 A 要求编进 KSU"; exit 1; }
   grep -q "CONFIG_KSU_SUSFS=y" "out-$tag/.config" || { echo "FAIL: $tag 里没有 CONFIG_KSU_SUSFS=y"; exit 1; }
   grep -q "CONFIG_MODULE_SIG_FORCE=y" "out-$tag/.config" && { echo "FAIL: $tag 里 MODULE_SIG_FORCE 还是 y（M5）"; exit 1; }
-  make ARCH=arm64 O="out-$tag" -j"$JOBS" 2>&1 | tee "$WORKDIR/build-$tag-$KERNEL_VERSION.log"
+  make ARCH=arm64 O="out-$tag" LOCALVERSION= -j"$JOBS" 2>&1 | tee "$WORKDIR/build-$tag-$KERNEL_VERSION.log"
   cp "out-$tag/.config" "$WORKDIR/config-$tag-$KERNEL_VERSION.txt"
   cp "out-$tag/arch/arm64/boot/Image" "$WORKDIR/Image-$tag-$KERNEL_VERSION"
   # 符号 CRC 对照（2026-12-07：为刷前核对 vendor_dlkm 的 .ko 用；Module.symvers 是带 CRC 的符号表，System.map 只有地址没有 CRC）
@@ -322,6 +328,9 @@ build_one() {
   nm "out-$tag/vmlinux" | grep -q 'susfs' || { echo "FAIL: $tag 无 SUSFS 符号"; exit 1; }
   nm "out-$tag/vmlinux" | grep -qi ' ksu_' || { echo "FAIL: $tag 无 KSU 符号（方案 A 要求编进 KSU）"; exit 1; }
   strings "$WORKDIR/Image-$tag-$KERNEL_VERSION" | grep -q "5.15.178-android13-8-31998796-abS918BXXS8EZA1" || { echo "FAIL: $tag 版本串不对，应为 5.15.178-android13-8-31998796-abS918BXXS8EZA1"; exit 1; }
+  # vermagic 硬检查（2026-12-07：末尾多一个 + 会导致 366 个原厂模块全加载失败；带 + 的直接失败，不许出包）
+  strings "$WORKDIR/Image-$tag-$KERNEL_VERSION" | grep -qF "5.15.178-android13-8-31998796-abS918BXXS8EZA1 SMP preempt mod_unload modversions aarch64" || { echo "FAIL: $tag 的 vermagic 不是原厂串，停止"; exit 1; }
+  strings "$WORKDIR/Image-$tag-$KERNEL_VERSION" | grep -q "5\.15\.178-android13-8-31998796-abS918BXXS8EZA1+" && { echo "FAIL: $tag 的 vermagic 末尾带 +，模块加载会失败，停止"; exit 1; }
   echo "OK: $tag 自检通过"
 }
 
