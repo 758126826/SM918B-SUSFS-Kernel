@@ -288,6 +288,44 @@ apply_tuning_k2d() {
   # 注意：只开 KPM 功能开关，不等于自带隐藏效果；要藏 SELinux 检测还得另外有对应的 KPM 模块。
   ./scripts/config --file "$CFG" --enable KPM || { echo "FAIL: 开不了 CONFIG_KPM"; exit 1; }
 }
+apply_tuning_k2k() {
+  # K2K（去 Knox 版，2026-12-07）：K2D + 删 Knox，不做其他改动。
+  # 先调 apply_tuning_k2d()（只开 KPM），再关 Knox 清单项。
+  # Knox 清单研究结果（2026-12-07，实测）：SM8550 5.15 内核里没有任何 Knox Kconfig 项。
+  #   - 基线 configs/k1-209-baseline.config（6896 行）里 "knox" 出现 0 次（大小写不敏感）。
+  #   - 内核树里没有任何 Kconfig 文件提到 knox，没有任何文件以 knox 命名，
+  #     没有任何 CONFIG_KNOX_* 符号被定义（全树 grep Kconfig* 证实）。
+  #   - Kalama 旧内核里的 KNOX_NCM=y 在本树里不存在（KNOX_NCM 的 Kconfig 和驱动都不在 5.15.209 树里）。
+  #   - TIMA/RKP/DEFEX 也没有 Kconfig 项——它们在 TrustZone/TEE（安全世界）里实现，不在 Linux 内核配置里。
+  #   结论：Knox 在本内核里不是 Kconfig 功能。用户已 root、eFuse 已熔断，Knox 在 TrustZone 层面已失效，
+  #   内核配置里没有可删的 Knox 项。下面 KNOX_DISABLE_LIST 为空是故意的——
+  #   不是漏了，是实测证明没有。K2K 因此与 K2D 配置完全相同（只多 KPM + 驱动换代符号），
+  #   守卫仍会校验这一点。
+  #   注意：基线里仅有的三星项 SEC_MM、BINDER_MONITOR、FREECESS 不是 Knox（分别是内存管理诊断、
+  #   Binder 事务监控、冻结进程唤醒），不在“删 Knox”范围内，一律不动（KALAMA_CHECK 教训：
+  #   动三星配置可能导致应用反复重试验证、反复唤醒，反而更耗电）。
+  apply_tuning_k2d
+  KNOX_DISABLE_LIST=""
+  for k in $KNOX_DISABLE_LIST; do
+    ./scripts/config --file "$CFG" --disable "$k" || { echo "FAIL: 关不了 $k"; exit 1; }
+  done
+  [ -z "$KNOX_DISABLE_LIST" ] && echo "K2K：内核里无 Knox Kconfig 项可删（已实测），Knox 已由 eFuse 在 TrustZone 层面禁用"
+}
+apply_tuning_k2e() {
+  # K2E（省电版，2026-12-07）：K2D + A 档省电两项，只加已验证安全的两项，不做其他改动。
+  # 先调 apply_tuning_k2d()（只开 KPM），再做两件事：
+  #   (1) 开 CONFIG_WQ_POWER_EFFICIENT_DEFAULT：基线未设置。Kconfig 原文“measurably lower power usage”；
+  #       K2（Run #30）里开过，418 处 CRC 不符全部来自 SLUB/SCHED_DEBUG，与它无关；不改 struct、不改导出符号。
+  #       出处：mslezak S23 内核 Beta v1.2、Kirisakura、StormBreaker 功能列表。
+  #   (2) 关 CONFIG_EDAC：基线为 y。出处：Kirisakura（“disable edac (following google on the pixel kernels)”）。
+  #       实测原厂 366 个 .ko 里没有任何一个引用 edac_ 符号，关了不会坏模块加载。
+  #       诚实说明：手机 SoC 无 ECC 内存，EDAC 基本闲置，省电几乎可忽略，列入只因安全。
+  # 不动 SLUB_DEBUG、SCHED_DEBUG、DEBUG_KERNEL 或任何其他省电项；不动三星配置。
+  # Run #30 教训：关 SLUB_DEBUG/SCHED_DEBUG 改了 ABI，418 处 CRC 不符 / 176 个模块加载不了。
+  apply_tuning_k2d
+  ./scripts/config --file "$CFG" --enable WQ_POWER_EFFICIENT_DEFAULT || { echo "FAIL: 开不了 CONFIG_WQ_POWER_EFFICIENT_DEFAULT"; exit 1; }
+  ./scripts/config --file "$CFG" --disable EDAC || { echo "FAIL: 关不了 CONFIG_EDAC"; exit 1; }
+}
 set_version_string() {
   # 用户 2026-12-07 07:21 要求：所有内核的版本信息都改成系统原始内核的信息。
   #   REL='5.15.178-android13-8-31998796-abS918BXXS8EZA1'
@@ -354,6 +392,58 @@ guard_k2d_config() {
   grep -q "^CONFIG_KPM=y" "$new" || { echo "FAIL: K2D 里没有 CONFIG_KPM=y"; exit 1; }
   echo "K2D 守卫通过：三星配置、HZ/抢占/BTI/SELinux/PSI/限频框架/governor/清理工具都没动，差异只有 CONFIG_KPM"
 }
+# K2K 守卫：与 guard_k2d_config 完全相同（K2K = K2D + 删 Knox，而实测内核里无 Knox Kconfig 项可删，
+# 所以 K2K 与 K2D 的配置差异应为零；Knox 清单为空，见 apply_tuning_k2k 注释）。
+# 三星配置（SEC/SAMSUNG/KNOX 前缀）零改动、受保护配置零改动、差异只能是 CONFIG_KPM（+ 驱动换代的 KSU 符号）。
+guard_k2k_config() {
+  local base="$1" new="$2"
+  echo "== K2K 守卫：三星配置 + 受保护配置必须 0 改动，差异只能是 CONFIG_KPM（+ 驱动换代的 KSU 符号） =="
+  for p in CONFIG_SEC_ CONFIG_SAMSUNG_ CONFIG_KNOX_; do
+    if ! diff <(grep "^$p" "$base" | sort) <(grep "^$p" "$new" | sort) >/dev/null; then
+      echo "FAIL: $p 在 K1→K2K 间变了（三星配置不许动），停止"; diff <(grep "^$p" "$base" | sort) <(grep "^$p" "$new" | sort) | head -20; exit 1
+    fi
+  done
+  for s in CONFIG_HZ CONFIG_PREEMPT CONFIG_PREEMPT_VOLUNTARY CONFIG_ARM64_BTI_KERNEL CONFIG_SECURITY_SELINUX CONFIG_PSI CONFIG_CPU_FREQ CONFIG_CPU_FREQ_GOV_SCHEDUTIL CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL CONFIG_KASAN CONFIG_KCSAN CONFIG_KMSAN CONFIG_UBSAN; do
+    a=$(grep "^$s=" "$base" || echo "$s=missing"); b=$(grep "^$s=" "$new" || echo "$s=missing")
+    [ "$a" = "$b" ] || { echo "FAIL: 受保护符号 $s 变了（$a → $b），停止"; exit 1; }
+  done
+  # 严格差异检查：去掉驱动换代的 CONFIG_KSU_* 行之后，剩下的差异只能是 CONFIG_KPM。
+  extra=$(diff "$base" "$new" | grep -E '^[<>]' | grep -v 'CONFIG_KSU' | grep -v '^[<>] # CONFIG_KPM is not set' | grep -v '^[<>] CONFIG_KPM=' || true)
+  [ -z "$extra" ] || { echo "FAIL: K1→K2K 间除了 CONFIG_KPM（和驱动换代的 KSU 符号）还有其他变化，停止"; echo "$extra" | head -20; exit 1; }
+  grep -q "^CONFIG_KPM=y" "$new" || { echo "FAIL: K2K 里没有 CONFIG_KPM=y"; exit 1; }
+  echo "K2K 守卫通过：三星配置、HZ/抢占/BTI/SELinux/PSI/限频框架/governor/清理工具都没动，差异只有 CONFIG_KPM"
+}
+# K2E 守卫：三星配置和受保护配置在 K1→K2E 间必须 0 改动，SLUB_DEBUG/SCHED_DEBUG/DEBUG_KERNEL 与基线一致
+# （不改动——Run #30 教训：关 SLUB_DEBUG/SCHED_DEBUG 改 ABI 导致 418 处 CRC 不符），
+# 且除驱动换代的 KSU 符号外，整个配置差异只能是 CONFIG_KPM + CONFIG_WQ_POWER_EFFICIENT_DEFAULT + CONFIG_EDAC。
+# 注意：K1 基线用旧 builtin 驱动（4bec532），K2E 用新 builtin-new 驱动（5a3ec41），
+# 驱动换代会在配置里新增 8 行 CONFIG_KSU_* 符号，这些不触发守卫（与 guard_k2d_config 的处理一致）。
+# WQ_POWER_EFFICIENT_DEFAULT 基线未设置 → K2E 为 y；EDAC 基线为 y → K2E 为 not set。
+guard_k2e_config() {
+  local base="$1" new="$2"
+  echo "== K2E 守卫：三星配置 + 受保护配置必须 0 改动，SLUB/SCHED/DEBUG_KERNEL 不动，差异只能是 KPM + WQ_POWER_EFFICIENT_DEFAULT + EDAC（+ 驱动换代的 KSU 符号） =="
+  for p in CONFIG_SEC_ CONFIG_SAMSUNG_ CONFIG_KNOX_; do
+    if ! diff <(grep "^$p" "$base" | sort) <(grep "^$p" "$new" | sort) >/dev/null; then
+      echo "FAIL: $p 在 K1→K2E 间变了（三星配置不许动），停止"; diff <(grep "^$p" "$base" | sort) <(grep "^$p" "$new" | sort) | head -20; exit 1
+    fi
+  done
+  for s in CONFIG_HZ CONFIG_PREEMPT CONFIG_PREEMPT_VOLUNTARY CONFIG_ARM64_BTI_KERNEL CONFIG_SECURITY_SELINUX CONFIG_PSI CONFIG_CPU_FREQ CONFIG_CPU_FREQ_GOV_SCHEDUTIL CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL CONFIG_KASAN CONFIG_KCSAN CONFIG_KMSAN CONFIG_UBSAN; do
+    a=$(grep "^$s=" "$base" || echo "$s=missing"); b=$(grep "^$s=" "$new" || echo "$s=missing")
+    [ "$a" = "$b" ] || { echo "FAIL: 受保护符号 $s 变了（$a → $b），停止"; exit 1; }
+  done
+  # SLUB_DEBUG/SCHED_DEBUG/DEBUG_KERNEL 必须与基线一致（K2E 不动它们）。
+  for s in CONFIG_SLUB_DEBUG CONFIG_SCHED_DEBUG CONFIG_DEBUG_KERNEL; do
+    a=$(grep "^$s=" "$base" || grep "^# $s is not set" "$base" || echo "$s=missing"); b=$(grep "^$s=" "$new" || grep "^# $s is not set" "$new" || echo "$s=missing")
+    [ "$a" = "$b" ] || { echo "FAIL: $s 变了（$a → $b），K2E 不许动 SLUB/SCHED/DEBUG_KERNEL，停止"; exit 1; }
+  done
+  # 严格差异检查：去掉驱动换代的 CONFIG_KSU_* 行之后，剩下的差异只能是 KPM、WQ_POWER_EFFICIENT_DEFAULT、EDAC。
+  extra=$(diff "$base" "$new" | grep -E '^[<>]' | grep -v 'CONFIG_KSU' | grep -v '^[<>] # CONFIG_KPM is not set' | grep -v '^[<>] CONFIG_KPM=' | grep -v '^[<>] # CONFIG_WQ_POWER_EFFICIENT_DEFAULT is not set' | grep -v '^[<>] CONFIG_WQ_POWER_EFFICIENT_DEFAULT=' | grep -v '^[<>] CONFIG_EDAC=' | grep -v '^[<>] # CONFIG_EDAC is not set' || true)
+  [ -z "$extra" ] || { echo "FAIL: K1→K2E 间除了 KPM/WQ_POWER_EFFICIENT_DEFAULT/EDAC（和驱动换代的 KSU 符号）还有其他变化，停止"; echo "$extra" | head -20; exit 1; }
+  grep -q "^CONFIG_KPM=y" "$new" || { echo "FAIL: K2E 里没有 CONFIG_KPM=y"; exit 1; }
+  grep -q "^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y" "$new" || { echo "FAIL: K2E 里没有 CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y"; exit 1; }
+  grep -q "^# CONFIG_EDAC is not set" "$new" || { echo "FAIL: K2E 里 CONFIG_EDAC 没关掉"; exit 1; }
+  echo "K2E 守卫通过：三星配置、HZ/抢占/BTI/SELinux/PSI/限频框架/governor/清理工具都没动，SLUB/SCHED/DEBUG_KERNEL 没动，差异只有 KPM + WQ_POWER_EFFICIENT_DEFAULT + EDAC"
+}
 export KBUILD_BUILD_VERSION=1
 export KBUILD_BUILD_TIMESTAMP="Mon Jan 5 06:08:27 UTC 2026"
 # vermagic 修复（2026-12-07：末尾多一个 + 会导致 366 个原厂模块全加载失败）。
@@ -395,7 +485,7 @@ build_one() {
   echo "OK: $tag 自检通过"
 }
 
-# BUILD_SCOPE：k1 只编 K1；k2 只编 K2（不编 K1/K3，省时间）；k2d 只编 K2D（只换驱动 + KPM，不做省电改动）；all 编 K1/K2/K3（默认）。
+# BUILD_SCOPE：k1 只编 K1；k2 只编 K2（不编 K1/K3，省时间）；k2d 只编 K2D（只换驱动 + KPM，不做省电改动）；k2k 只编 K2K（K2D + 删 Knox，实测内核里无 Knox Kconfig 项可删，故与 K2D 配置相同）；k2e 只编 K2E（K2D + A 档省电两项：开 WQ_POWER_EFFICIENT_DEFAULT、关 EDAC，已验证安全）；all 编 K1/K2/K3（默认）。
 # k2/k2d 单编时不编 K1，所以守卫的 K1 基线用仓库里存的 configs/k1-209-baseline.config
 # （Run #27 K1-209 的 .config，与已发给 Young 并刷机成功的包 byte-identical 的那版），
 # 而不是本轮现编的 config-k1。注意：K1 基线是旧 builtin 驱动（4bec532）下编出的，
@@ -427,6 +517,26 @@ case "${BUILD_SCOPE:-all}" in
     [ -f "$ROOT/configs/k1-209-baseline.config" ] || { echo "FAIL: 找不到 K1 基线配置 $ROOT/configs/k1-209-baseline.config"; exit 1; }
     guard_k2d_config "$ROOT/configs/k1-209-baseline.config" "$WORKDIR/config-k2d-$KERNEL_VERSION.txt"
     ;;
+  k2k)
+    # K2K：K2D + 删 Knox（见 apply_tuning_k2k）。实测内核里无 Knox Kconfig 项可删，
+    # 所以 K2K 配置与 K2D 完全相同；守卫仍按 K2K 校验（差异只能是 CONFIG_KPM）。
+    enable_susfs_base
+    set_version_string
+    apply_tuning_k2k
+    build_one "k2k"
+    [ -f "$ROOT/configs/k1-209-baseline.config" ] || { echo "FAIL: 找不到 K1 基线配置 $ROOT/configs/k1-209-baseline.config"; exit 1; }
+    guard_k2k_config "$ROOT/configs/k1-209-baseline.config" "$WORKDIR/config-k2k-$KERNEL_VERSION.txt"
+    ;;
+  k2e)
+    # K2E：K2D + A 档省电两项（见 apply_tuning_k2e）：开 WQ_POWER_EFFICIENT_DEFAULT、关 EDAC。
+    # 两项都已验证安全（WQ 不改 struct/符号；EDAC 无原厂模块引用）；不动 SLUB/SCHED/DEBUG_KERNEL。
+    enable_susfs_base
+    set_version_string
+    apply_tuning_k2e
+    build_one "k2e"
+    [ -f "$ROOT/configs/k1-209-baseline.config" ] || { echo "FAIL: 找不到 K1 基线配置 $ROOT/configs/k1-209-baseline.config"; exit 1; }
+    guard_k2e_config "$ROOT/configs/k1-209-baseline.config" "$WORKDIR/config-k2e-$KERNEL_VERSION.txt"
+    ;;
   all)
     # K1：原包 + builtin-new 驱动 + SUSFS（M5 已关 MODULE_SIG_FORCE）
     enable_susfs_base
@@ -448,7 +558,7 @@ case "${BUILD_SCOPE:-all}" in
     guard_k2_config "$WORKDIR/config-k1-$KERNEL_VERSION.txt" "$WORKDIR/config-k3-$KERNEL_VERSION.txt"
     ;;
   *)
-    echo "FAIL: BUILD_SCOPE 只能是 k1、k2、k2d 或 all（实际 ${BUILD_SCOPE:-all}）"; exit 1 ;;
+    echo "FAIL: BUILD_SCOPE 只能是 k1、k2、k2d、k2k、k2e 或 all（实际 ${BUILD_SCOPE:-all}）"; exit 1 ;;
 esac
 
 # ---------- 7. 打包（规格 §8，M7/M8） ----------
@@ -472,14 +582,30 @@ elif [ "${BUILD_SCOPE:-all}" = "k2d" ]; then
   # 不改仓库里的 anykernel.sh；K1/K2/K3 的包仍用各自的串）。
   sed -i 's|^kernel.string=.*|kernel.string=SM-S918B 5.15.178-android13-8-31998796-abS918BXXS8EZA1 + SukiSU builtin + SUSFS + K2 驱动版|' anykernel3/anykernel.sh
   grep -q "K2 驱动版" anykernel3/anykernel.sh || { echo "FAIL: anykernel.sh 的 kernel.string 没改成 K2 驱动版"; exit 1; }
+elif [ "${BUILD_SCOPE:-all}" = "k2k" ]; then
+  TAGS="k2k"
+  # K2K 包的 kernel.string 写明 K2K 去 Knox 版（只改打包用的副本 anykernel3/anykernel.sh，
+  # 不改仓库里的 anykernel.sh；K1/K2/K2D/K3 的包仍用各自的串）。
+  sed -i 's|^kernel.string=.*|kernel.string=SM-S918B 5.15.178-android13-8-31998796-abS918BXXS8EZA1 + SukiSU builtin + SUSFS + K2K 去 Knox 版|' anykernel3/anykernel.sh
+  grep -q "K2K 去 Knox 版" anykernel3/anykernel.sh || { echo "FAIL: anykernel.sh 的 kernel.string 没改成 K2K 去 Knox 版"; exit 1; }
+elif [ "${BUILD_SCOPE:-all}" = "k2e" ]; then
+  TAGS="k2e"
+  # K2E 包的 kernel.string 写明 K2E 省电版（只改打包用的副本 anykernel3/anykernel.sh，
+  # 不改仓库里的 anykernel.sh；K1/K2/K2D/K2K/K3 的包仍用各自的串）。
+  sed -i 's|^kernel.string=.*|kernel.string=SM-S918B 5.15.178-android13-8-31998796-abS918BXXS8EZA1 + SukiSU builtin + SUSFS + K2E 省电版|' anykernel3/anykernel.sh
+  grep -q "K2E 省电版" anykernel3/anykernel.sh || { echo "FAIL: anykernel.sh 的 kernel.string 没改成 K2E 省电版"; exit 1; }
 else
   TAGS="k1 k2 k3"
 fi
 for tag in $TAGS; do
-  # 包名：k2d 的 tag 去掉 k 后是 2d（小写），但要求是 K2D（大写），所以单独处理；
+  # 包名：k2d 的 tag 去掉 k 后是 2d（小写），但要求是 K2D（大写），k2k 同理是 K2K（大写），k2e 同理是 K2E（大写），所以单独处理；
   # k1/k2/k3 仍用原来的 K${tag#k} 拼法，行为不变。
   if [ "$tag" = "k2d" ]; then
     OUT="SM918B-SUSFS-K2D-5.15.$KERNEL_VERSION-android13.zip"
+  elif [ "$tag" = "k2k" ]; then
+    OUT="SM918B-SUSFS-K2K-5.15.$KERNEL_VERSION-android13.zip"
+  elif [ "$tag" = "k2e" ]; then
+    OUT="SM918B-SUSFS-K2E-5.15.$KERNEL_VERSION-android13.zip"
   else
     OUT="SM918B-SUSFS-K${tag#k}-5.15.$KERNEL_VERSION-android13.zip"
   fi
@@ -510,6 +636,18 @@ elif [ "${BUILD_SCOPE:-all}" = "k2d" ]; then
 # 再对 K2D 的 zip 和 Image 做 SHA256SUMS。
 diff -u "$ROOT/configs/k1-209-baseline.config" "config-k2d-$KERNEL_VERSION.txt" || true
 (cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K2D-5.15.$KERNEL_VERSION-android13.zip" "Image-k2d-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
+ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
+elif [ "${BUILD_SCOPE:-all}" = "k2k" ]; then
+# k2k 单编：把 K2K 配置与仓库里的 K1 基线逐行打出来（人眼复核：只能是 CONFIG_KPM + 驱动换代的 KSU 符号，
+# 实测内核里无 Knox Kconfig 项可删，故 K2K 与 K2D 配置相同），再对 K2K 的 zip 和 Image 做 SHA256SUMS。
+diff -u "$ROOT/configs/k1-209-baseline.config" "config-k2k-$KERNEL_VERSION.txt" || true
+(cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K2K-5.15.$KERNEL_VERSION-android13.zip" "Image-k2k-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
+ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
+elif [ "${BUILD_SCOPE:-all}" = "k2e" ]; then
+# k2e 单编：把 K2E 配置与仓库里的 K1 基线逐行打出来（人眼复核：只能是 CONFIG_KPM + CONFIG_WQ_POWER_EFFICIENT_DEFAULT + CONFIG_EDAC + 驱动换代的 KSU 符号），
+# 再对 K2E 的 zip 和 Image 做 SHA256SUMS。
+diff -u "$ROOT/configs/k1-209-baseline.config" "config-k2e-$KERNEL_VERSION.txt" || true
+(cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K2E-5.15.$KERNEL_VERSION-android13.zip" "Image-k2e-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
 ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
 else
 (cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K1-5.15.$KERNEL_VERSION-android13.zip" "Image-k1-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
