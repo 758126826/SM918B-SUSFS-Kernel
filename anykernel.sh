@@ -8,7 +8,6 @@ do.devicecheck=1
 do.modules=0
 do.systemless=1
 do.cleanup=1
-do.cleanup=only
 do.verbose=1
 device.name1=dm3q
 device.name2=SM-S918B
