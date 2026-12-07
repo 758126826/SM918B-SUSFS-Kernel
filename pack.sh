@@ -10,8 +10,10 @@ OUT=${2:?need out.zip}
 file "$IMG" | grep -qi "ARM aarch64\|Linux kernel ARM64" || { echo "FAIL: $IMG 不是 ARM64 内核镜像：$(file "$IMG")"; exit 1; }
 [ -s "$IMG" ] || { echo "FAIL: $IMG 是空文件"; exit 1; }
 
-# M8-0：anykernel.sh 必须真正刷内核——必须调 dump_boot 和 write_boot。
-# 2026-12-07 教训：缺了这两行，AK3 只打印 Done! 但不写 boot 分区，刷完重启还是旧内核；四项校验只验文件存在，查不出这个问题。
+# M8-0：anykernel.sh 必须真正刷内核——必须先 source AK3 核心库，再调 dump_boot 和 write_boot。
+# 2026-12-07 教训：缺 dump_boot/write_boot，AK3 只打印 Done! 但不写 boot 分区；只加调用、不 source ak3-core.sh，
+# 则报 "dump_boot: not found"、"write_boot: not found"，同样不写。两处缺一不可，官方模板里这行标着 DO NOT REMOVE。
+grep -q "tools/ak3-core.sh" anykernel.sh || { echo "FAIL: anykernel.sh 里没有 source tools/ak3-core.sh，dump_boot/write_boot 会报 not found"; exit 1; }
 grep -q "dump_boot" anykernel.sh || { echo "FAIL: anykernel.sh 里没有 dump_boot，刷机不会写 boot 分区"; exit 1; }
 grep -q "write_boot" anykernel.sh || { echo "FAIL: anykernel.sh 里没有 write_boot，刷机不会写 boot 分区"; exit 1; }
 
