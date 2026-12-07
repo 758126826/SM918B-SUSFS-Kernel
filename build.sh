@@ -273,6 +273,10 @@ apply_tuning_k2() {
   ./scripts/config --file "$CFG" --enable IKCONFIG_PROC || true
   ./scripts/config --file "$CFG" --enable NO_HZ_IDLE || true
   ./scripts/config --file "$CFG" --enable WQ_POWER_EFFICIENT_DEFAULT || true
+  # 用户 2026-12-07 16:22 要求：加 KPM 支持（Kalama 有 SUKI-SUSFS-KPM 版）。
+  # CONFIG_KPM 依赖 KSU && 64BIT，select KALLSYMS/KALLSYMS_ALL（基线里这两项本来就是 y）。
+  # 注意：只开 KPM 功能开关，不等于自带隐藏效果；要藏 SELinux 检测还得另外有对应的 KPM 模块。
+  ./scripts/config --file "$CFG" --enable KPM || { echo "FAIL: 开不了 CONFIG_KPM"; exit 1; }
 }
 set_version_string() {
   # 用户 2026-12-07 07:21 要求：所有内核的版本信息都改成系统原始内核的信息。
