@@ -1,0 +1,37 @@
+diff --git a/sound/usb/endpoint.c b/sound/usb/endpoint.c
+index e377040d9..712d5b993 100644
+--- a/sound/usb/endpoint.c
++++ b/sound/usb/endpoint.c
+@@ -1422,32 +1422,6 @@ int snd_usb_endpoint_set_params(struct snd_usb_audio *chip,
+ 	return err;
+ }
+ 
+-static int init_sample_rate(struct snd_usb_audio *chip,
+-			    struct snd_usb_endpoint *ep)
+-{
+-	struct snd_usb_clock_ref *clock = ep->clock_ref;
+-	int rate, err;
+-
+-	rate = update_clock_ref_rate(chip, ep);
+-	if (rate < 0)
+-		return rate;
+-	if (clock && !clock->need_setup)
+-		return 0;
+-
+-	if (!ep->fixed_rate) {
+-		err = snd_usb_init_sample_rate(chip, ep->cur_audiofmt, rate);
+-		if (err < 0) {
+-			if (clock)
+-				clock->rate = 0; /* reset rate */
+-			return err;
+-		}
+-	}
+-
+-	if (clock)
+-		clock->need_setup = false;
+-	return 0;
+-}
+-
+ /* update the rate of the referred clock; return the actual rate */
+ static int update_clock_ref_rate(struct snd_usb_audio *chip,
+ 				 struct snd_usb_endpoint *ep)
