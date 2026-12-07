@@ -308,6 +308,9 @@ build_one() {
   make ARCH=arm64 O="out-$tag" -j"$JOBS" 2>&1 | tee "$WORKDIR/build-$tag-$KERNEL_VERSION.log"
   cp "out-$tag/.config" "$WORKDIR/config-$tag-$KERNEL_VERSION.txt"
   cp "out-$tag/arch/arm64/boot/Image" "$WORKDIR/Image-$tag-$KERNEL_VERSION"
+  # 符号 CRC 对照（2026-12-07：为刷前核对 vendor_dlkm 的 .ko 用；Module.symvers 是带 CRC 的符号表，System.map 只有地址没有 CRC）
+  cp "out-$tag/Module.symvers" "$WORKDIR/Module.symvers-$tag-$KERNEL_VERSION" 2>/dev/null || echo "WARN: Module.symvers 不存在（本轮无法做 CRC 对照）"
+  cp "out-$tag/System.map" "$WORKDIR/System.map-$tag-$KERNEL_VERSION" 2>/dev/null || echo "WARN: System.map 不存在"
   echo "== $tag 自检（规格 §9，方案 A 版） =="
   file "$WORKDIR/Image-$tag-$KERNEL_VERSION"
   # 自检 bug 修复（2026-12-07，qlenlen 报告 §4.3）：原来这里 grep "5.15.$KERNEL_VERSION"
