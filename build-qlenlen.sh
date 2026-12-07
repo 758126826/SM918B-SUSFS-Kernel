@@ -35,6 +35,8 @@ BLKCG_FIX_PATCH="$ROOT/patches/fix-qlenlen-blk-cgroup-online.patch"
 # SHA-256：fix-qlenlen-blk-cgroup-online.patch 8b5e67f9609329c5b34a25fd82b92c782eb89bcad144afaefff69c4387e15b8a
 SYSFS_FIX_PATCH="$ROOT/patches/fix-qlenlen-f2fs-sysfs.patch"
 # SHA-256：fix-qlenlen-f2fs-sysfs.patch 34223fbd13abcab3f2aee9e1bebe0f9c867ee8172346bccabdd8944805f05064
+ITS_FIX_PATCH="$ROOT/patches/fix-qlenlen-irq-gic-v3-its-l2addr.patch"
+# SHA-256：fix-qlenlen-irq-gic-v3-its-l2addr.patch 161474b16db828ce997b8c349c5eb32ff63a8f912a1dc13dec0f0d187be4a54f
 # SHA-256（2026-12-07 生成时核对过）：
 #   qlenlen-227-lts.patch.xz         6a4f2176e73301c892696c7f07e67b1c0f0029a922a02544b0194006987af6c4
 #   qlenlen-227-integration.patch.xz ab838f0ffe7ce05eb4007e4d0f1ab88b6347219076ef919bcfb8da6ce6c33095
@@ -72,6 +74,8 @@ sha256sum "$DATA_FIX_PATCH" | grep -q "^230af3b20500c8f0519911b7cbe9dacad8a8fbb0
 sha256sum "$BLKCG_FIX_PATCH" | grep -q "^8b5e67f9609329c5b34a25fd82b92c782eb89bcad144afaefff69c4387e15b8a" || { echo "FAIL: blk-cgroup 修复补丁 SHA-256 不对"; exit 1; }
 [ -f "$SYSFS_FIX_PATCH" ] || { echo "FAIL: 找不到 $SYSFS_FIX_PATCH"; exit 1; }
 sha256sum "$SYSFS_FIX_PATCH" | grep -q "^34223fbd13abcab3f2aee9e1bebe0f9c867ee8172346bccabdd8944805f05064" || { echo "FAIL: f2fs sysfs 修复补丁 SHA-256 不对"; exit 1; }
+[ -f "$ITS_FIX_PATCH" ] || { echo "FAIL: 找不到 $ITS_FIX_PATCH"; exit 1; }
+sha256sum "$ITS_FIX_PATCH" | grep -q "^161474b16db828ce997b8c349c5eb32ff63a8f912a1dc13dec0f0d187be4a54f" || { echo "FAIL: irq-gic-v3-its 修复补丁 SHA-256 不对"; exit 1; }
 
 # ---------- 1. 拉基线 197 ----------
 if [ ! -d "$SRC_DIR" ]; then
@@ -140,6 +144,11 @@ git apply -v "$SYSFS_FIX_PATCH"
 grep -q "sbi->gc_thread.f2fs_gc_task" fs/f2fs/sysfs.c || { echo "FAIL: sysfs.c 里 gc_thread 没改成结构体访问"; exit 1; }
 grep -q "sizeof_field(struct struct_name, elname))" fs/f2fs/sysfs.c || { echo "FAIL: sysfs.c 里 F2FS_RW_ATTR_640 没补上 sizeof_field"; exit 1; }
 echo "f2fs sysfs 修复补丁已打上"
+echo "== 打 irq-gic-v3-its 修复补丁（Run #16：l2addr 声明在合并时丢了） =="
+git apply --check -v "$ITS_FIX_PATCH" || { echo "FAIL: irq-gic-v3-its 修复补丁打不上，停止"; exit 1; }
+git apply -v "$ITS_FIX_PATCH"
+grep -q "void \*l2addr;" drivers/irqchip/irq-gic-v3-its.c || { echo "FAIL: irq-gic-v3-its.c 里 l2addr 声明没加上"; exit 1; }
+echo "irq-gic-v3-its 修复补丁已打上"
 # change_curseg：qlenlen 树声明和调用都是 3 参数，不用打 209 修复补丁；核对一致即可
 grep -q "change_curseg" fs/f2fs/segment.c && echo "change_curseg 在，声明/调用一致性由编译验证"
 REJ=$(find . -name '*.rej' -o -name '*.orig' | wc -l)
