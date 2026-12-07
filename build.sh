@@ -278,6 +278,16 @@ apply_tuning_k2() {
   # 注意：只开 KPM 功能开关，不等于自带隐藏效果；要藏 SELinux 检测还得另外有对应的 KPM 模块。
   ./scripts/config --file "$CFG" --enable KPM || { echo "FAIL: 开不了 CONFIG_KPM"; exit 1; }
 }
+apply_tuning_k2d() {
+  # K2D（驱动版，2026-12-07）：只开 KPM，不做任何省电改动。
+  # Run #30 教训：K2 关 SLUB_DEBUG/SCHED_DEBUG 改了 slab 与调度函数的 ABI，
+  # 导致 418 处 CRC 不符 / 176 个原厂模块加载不了；DEBUG_KERNEL 也没关掉。
+  # 所以 K2D 不动 SLUB_DEBUG、SCHED_DEBUG、DEBUG_KERNEL、WQ_POWER_EFFICIENT_DEFAULT
+  # 或任何其他省电项，只换新驱动 + KPM。
+  # CONFIG_KPM 依赖 KSU && 64BIT，select KALLSYMS/KALLSYMS_ALL（基线里这两项本来就是 y）。
+  # 注意：只开 KPM 功能开关，不等于自带隐藏效果；要藏 SELinux 检测还得另外有对应的 KPM 模块。
+  ./scripts/config --file "$CFG" --enable KPM || { echo "FAIL: 开不了 CONFIG_KPM"; exit 1; }
+}
 set_version_string() {
   # 用户 2026-12-07 07:21 要求：所有内核的版本信息都改成系统原始内核的信息。
   #   REL='5.15.178-android13-8-31998796-abS918BXXS8EZA1'
@@ -318,6 +328,31 @@ guard_k2_config() {
     [ "$a" = "$b" ] || { echo "FAIL: 受保护符号 $s 变了（$a → $b），停止"; exit 1; }
   done
   echo "K2 守卫通过：三星配置、HZ/抢占/BTI/SELinux/PSI/限频框架/governor/清理工具都没动"
+}
+# K2D 守卫：三星配置和受保护配置在 K1→K2D 间必须 0 改动，且除驱动换代的 KSU 符号外，
+# 整个配置差异只能是 CONFIG_KPM（Run #30 教训：关 SLUB_DEBUG/SCHED_DEBUG 改 ABI 导致 418 处 CRC 不符）。
+# 注意：K1 基线用旧 builtin 驱动（4bec532），K2D 用新 builtin-new 驱动（5a3ec41），
+# 驱动换代会在配置里新增 8 行 CONFIG_KSU_* 符号（LSM_SECURITY_HOOKS、HEURISTIC_IN_TREE_BUILD、
+# SUSFS_INLINE_HOOK 等，见 Run #30 的 K2 配置与 K1 基线的 diff），这些不触发守卫——
+# 与 guard_k2_config 的处理一致（驱动换代的 KSU 符号不触发守卫）。
+# KPM 依赖的 KALLSYMS/KALLSYMS_ALL 基线里本来就是 y，所以不应有其他变化。
+guard_k2d_config() {
+  local base="$1" new="$2"
+  echo "== K2D 守卫：三星配置 + 受保护配置必须 0 改动，差异只能是 CONFIG_KPM（+ 驱动换代的 KSU 符号） =="
+  for p in CONFIG_SEC_ CONFIG_SAMSUNG_ CONFIG_KNOX_; do
+    if ! diff <(grep "^$p" "$base" | sort) <(grep "^$p" "$new" | sort) >/dev/null; then
+      echo "FAIL: $p 在 K1→K2D 间变了（三星配置不许动），停止"; diff <(grep "^$p" "$base" | sort) <(grep "^$p" "$new" | sort) | head -20; exit 1
+    fi
+  done
+  for s in CONFIG_HZ CONFIG_PREEMPT CONFIG_PREEMPT_VOLUNTARY CONFIG_ARM64_BTI_KERNEL CONFIG_SECURITY_SELINUX CONFIG_PSI CONFIG_CPU_FREQ CONFIG_CPU_FREQ_GOV_SCHEDUTIL CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL CONFIG_KASAN CONFIG_KCSAN CONFIG_KMSAN CONFIG_UBSAN; do
+    a=$(grep "^$s=" "$base" || echo "$s=missing"); b=$(grep "^$s=" "$new" || echo "$s=missing")
+    [ "$a" = "$b" ] || { echo "FAIL: 受保护符号 $s 变了（$a → $b），停止"; exit 1; }
+  done
+  # 严格差异检查：去掉驱动换代的 CONFIG_KSU_* 行之后，剩下的差异只能是 CONFIG_KPM。
+  extra=$(diff "$base" "$new" | grep -E '^[<>]' | grep -v 'CONFIG_KSU' | grep -v '^[<>] # CONFIG_KPM is not set' | grep -v '^[<>] CONFIG_KPM=' || true)
+  [ -z "$extra" ] || { echo "FAIL: K1→K2D 间除了 CONFIG_KPM（和驱动换代的 KSU 符号）还有其他变化，停止"; echo "$extra" | head -20; exit 1; }
+  grep -q "^CONFIG_KPM=y" "$new" || { echo "FAIL: K2D 里没有 CONFIG_KPM=y"; exit 1; }
+  echo "K2D 守卫通过：三星配置、HZ/抢占/BTI/SELinux/PSI/限频框架/governor/清理工具都没动，差异只有 CONFIG_KPM"
 }
 export KBUILD_BUILD_VERSION=1
 export KBUILD_BUILD_TIMESTAMP="Mon Jan 5 06:08:27 UTC 2026"
@@ -360,8 +395,8 @@ build_one() {
   echo "OK: $tag 自检通过"
 }
 
-# BUILD_SCOPE：k1 只编 K1；k2 只编 K2（不编 K1/K3，省时间）；all 编 K1/K2/K3（默认）。
-# k2 单编时不编 K1，所以守卫的 K1 基线用仓库里存的 configs/k1-209-baseline.config
+# BUILD_SCOPE：k1 只编 K1；k2 只编 K2（不编 K1/K3，省时间）；k2d 只编 K2D（只换驱动 + KPM，不做省电改动）；all 编 K1/K2/K3（默认）。
+# k2/k2d 单编时不编 K1，所以守卫的 K1 基线用仓库里存的 configs/k1-209-baseline.config
 # （Run #27 K1-209 的 .config，与已发给 Young 并刷机成功的包 byte-identical 的那版），
 # 而不是本轮现编的 config-k1。注意：K1 基线是旧 builtin 驱动（4bec532）下编出的，
 # K2 用新 builtin-new 驱动；守卫只比 SEC/SAMSUNG/KNOX 前缀和受保护符号，驱动换代带来的
@@ -381,6 +416,16 @@ case "${BUILD_SCOPE:-all}" in
     build_one "k2"
     [ -f "$ROOT/configs/k1-209-baseline.config" ] || { echo "FAIL: 找不到 K1 基线配置 $ROOT/configs/k1-209-baseline.config"; exit 1; }
     guard_k2_config "$ROOT/configs/k1-209-baseline.config" "$WORKDIR/config-k2-$KERNEL_VERSION.txt"
+    ;;
+  k2d)
+    # K2D：干净树（初始集成已做过，直接在上面调优），只开 KPM（见 apply_tuning_k2d），不做任何省电改动。
+    # Run #30 教训：K2 关 SLUB_DEBUG/SCHED_DEBUG 改了 ABI，418 处 CRC 不符 / 176 个模块加载不了。
+    enable_susfs_base
+    set_version_string
+    apply_tuning_k2d
+    build_one "k2d"
+    [ -f "$ROOT/configs/k1-209-baseline.config" ] || { echo "FAIL: 找不到 K1 基线配置 $ROOT/configs/k1-209-baseline.config"; exit 1; }
+    guard_k2d_config "$ROOT/configs/k1-209-baseline.config" "$WORKDIR/config-k2d-$KERNEL_VERSION.txt"
     ;;
   all)
     # K1：原包 + builtin-new 驱动 + SUSFS（M5 已关 MODULE_SIG_FORCE）
@@ -403,7 +448,7 @@ case "${BUILD_SCOPE:-all}" in
     guard_k2_config "$WORKDIR/config-k1-$KERNEL_VERSION.txt" "$WORKDIR/config-k3-$KERNEL_VERSION.txt"
     ;;
   *)
-    echo "FAIL: BUILD_SCOPE 只能是 k1、k2 或 all（实际 ${BUILD_SCOPE:-all}）"; exit 1 ;;
+    echo "FAIL: BUILD_SCOPE 只能是 k1、k2、k2d 或 all（实际 ${BUILD_SCOPE:-all}）"; exit 1 ;;
 esac
 
 # ---------- 7. 打包（规格 §8，M7/M8） ----------
@@ -421,11 +466,24 @@ elif [ "${BUILD_SCOPE:-all}" = "k2" ]; then
   # 不改仓库里的 anykernel.sh；K1/K3 的包仍用原串）。
   sed -i 's|^kernel.string=.*|kernel.string=SM-S918B 5.15.178-android13-8-31998796-abS918BXXS8EZA1 + SukiSU builtin + SUSFS + K2 省电版|' anykernel3/anykernel.sh
   grep -q "K2 省电版" anykernel3/anykernel.sh || { echo "FAIL: anykernel.sh 的 kernel.string 没改成 K2 省电版"; exit 1; }
+elif [ "${BUILD_SCOPE:-all}" = "k2d" ]; then
+  TAGS="k2d"
+  # K2D 包的 kernel.string 写明 K2 驱动版（只改打包用的副本 anykernel3/anykernel.sh，
+  # 不改仓库里的 anykernel.sh；K1/K2/K3 的包仍用各自的串）。
+  sed -i 's|^kernel.string=.*|kernel.string=SM-S918B 5.15.178-android13-8-31998796-abS918BXXS8EZA1 + SukiSU builtin + SUSFS + K2 驱动版|' anykernel3/anykernel.sh
+  grep -q "K2 驱动版" anykernel3/anykernel.sh || { echo "FAIL: anykernel.sh 的 kernel.string 没改成 K2 驱动版"; exit 1; }
 else
   TAGS="k1 k2 k3"
 fi
 for tag in $TAGS; do
-  (cd "$WORKDIR" && ROOT="$ROOT" sh "$ROOT/pack.sh" "Image-$tag-$KERNEL_VERSION" "SM918B-SUSFS-K${tag#k}-5.15.$KERNEL_VERSION-android13.zip")
+  # 包名：k2d 的 tag 去掉 k 后是 2d（小写），但要求是 K2D（大写），所以单独处理；
+  # k1/k2/k3 仍用原来的 K${tag#k} 拼法，行为不变。
+  if [ "$tag" = "k2d" ]; then
+    OUT="SM918B-SUSFS-K2D-5.15.$KERNEL_VERSION-android13.zip"
+  else
+    OUT="SM918B-SUSFS-K${tag#k}-5.15.$KERNEL_VERSION-android13.zip"
+  fi
+  (cd "$WORKDIR" && ROOT="$ROOT" sh "$ROOT/pack.sh" "Image-$tag-$KERNEL_VERSION" "$OUT")
   if [ "$tag" = "k3" ]; then
     # K3：把开机脚本放进 zip 的 service.d/ 里，anykernel.sh 刷机时会装到 /data/adb/service.d/ 并设 0755（M7）
     (cd "$WORKDIR" && mkdir -p pkg-k3/service.d && cp "$ROOT/service.d/susfs_uname_fixed.sh" pkg-k3/service.d/ && cd pkg-k3 && zip -r "../SM918B-SUSFS-K3-5.15.$KERNEL_VERSION-android13.zip" service.d && cd .. && rm -rf pkg-k3)
@@ -446,6 +504,12 @@ elif [ "${BUILD_SCOPE:-all}" = "k2" ]; then
 # 再对 K2 的 zip 和 Image 做 SHA256SUMS。
 diff -u "$ROOT/configs/k1-209-baseline.config" "config-k2-$KERNEL_VERSION.txt" || true
 (cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K2-5.15.$KERNEL_VERSION-android13.zip" "Image-k2-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
+ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
+elif [ "${BUILD_SCOPE:-all}" = "k2d" ]; then
+# k2d 单编：把 K2D 配置与仓库里的 K1 基线逐行打出来（人眼复核：只能是 CONFIG_KPM + 驱动换代的 KSU 符号），
+# 再对 K2D 的 zip 和 Image 做 SHA256SUMS。
+diff -u "$ROOT/configs/k1-209-baseline.config" "config-k2d-$KERNEL_VERSION.txt" || true
+(cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K2D-5.15.$KERNEL_VERSION-android13.zip" "Image-k2d-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
 ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
 else
 (cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K1-5.15.$KERNEL_VERSION-android13.zip" "Image-k1-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
