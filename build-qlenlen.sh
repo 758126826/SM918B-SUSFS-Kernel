@@ -198,7 +198,7 @@ build_one() {
   echo "OK: $tag 自检通过"
 }
 
-build_one "k1-qlenlen-227"
+build_one "k1"
 
 # ---------- 5. 打包 ----------
 cd "$WORKDIR"

@@ -320,7 +320,7 @@ build_one() {
 # K1：原包 + builtin 驱动 + SUSFS（M5 已关 MODULE_SIG_FORCE）
 enable_susfs_base
 set_version_string
-build_one "k1-$KERNEL_VERSION"
+build_one "k1"
 
 # BUILD_SCOPE=k1 时只编 K1（workflow 先跑 K1，验过再跑 K2/K3）；默认 all 全编
 if [ "${BUILD_SCOPE:-all}" = "all" ]; then
@@ -329,7 +329,7 @@ reset_tree
 enable_susfs_base
 set_version_string
 apply_tuning_k2
-build_one "k2-$KERNEL_VERSION"
+build_one "k2"
 guard_k2_config "$WORKDIR/config-k1-$KERNEL_VERSION.txt" "$WORKDIR/config-k2-$KERNEL_VERSION.txt"
 
 # K3：干净树重打，与 K2 同配置，差异在打包时加 service.d 脚本
@@ -337,7 +337,7 @@ reset_tree
 enable_susfs_base
 set_version_string
 apply_tuning_k2
-build_one "k3-$KERNEL_VERSION"
+build_one "k3"
 guard_k2_config "$WORKDIR/config-k1-$KERNEL_VERSION.txt" "$WORKDIR/config-k3-$KERNEL_VERSION.txt"
 fi
 
