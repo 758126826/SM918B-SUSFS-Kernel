@@ -431,6 +431,11 @@ patch_kp() {
   KP_HEAD=$(cat "$WORKDIR/kp_commit.txt")
   echo "SukiSU KP commit：$KP_HEAD"
   grep -q "#define SUKISU_KPM_ABI_VERSION 2" "$kpdir/kernel/patch/sukisu/supercall.h" || { echo "FAIL: SukiSU KP 的 supercall.h 里 SUKISU_KPM_ABI_VERSION 不是 2（main HEAD 变了？），停止"; exit 1; }
+  # 2026-12-07 Run #38 失败原因：kernel/include/ctype.h 里 12 个函数用的是 plain `inline`
+  # （不是 static inline），gnu11 下每个引用它的 .c 都会生成一份外部可见定义，链接时报
+  # multiple definition。修法：把 `inline int` 改成 `static inline int`（只改链接属性，不改逻辑）。
+  sed -i 's/^inline int/static inline int/' "$kpdir/kernel/include/ctype.h"
+  grep -q "^static inline int isupper" "$kpdir/kernel/include/ctype.h" || { echo "FAIL: ctype.h 的 inline 改 static inline 失败，停止"; exit 1; }
   echo "== K2P：编 kptools-linux（宿主 gcc + cmake） =="
   mkdir -p "$kpdir/tools/build"
   (cd "$kpdir/tools/build" && cmake .. && make -j"$JOBS") || { echo "FAIL: kptools-linux 编译失败，停止"; exit 1; }
