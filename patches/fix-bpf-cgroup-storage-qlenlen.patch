@@ -1,0 +1,41 @@
+diff --git a/include/linux/bpf.h b/include/linux/bpf.h
+index 3a8002392..921567546 100644
+--- a/include/linux/bpf.h
++++ b/include/linux/bpf.h
+@@ -158,6 +158,19 @@ struct bpf_map_ops {
+ 	ANDROID_KABI_RESERVE(2);
+ };
+ 
++/* qlenlen-227 fix: move enum bpf_cgroup_storage_type + MAX_BPF_CGROUP_STORAGE_TYPE
++ * up here, before struct bpf_map_owner uses it. Upstream 5.15.227 has it here;
++ * the 5.15.221 LTS merge (f46ac137a) added bpf_map_owner at line ~182 but left
++ * the enum at line ~638, so the compiler saw the use before the definition.
++ * Values unchanged, order only. */
++enum bpf_cgroup_storage_type {
++	BPF_CGROUP_STORAGE_SHARED,
++	BPF_CGROUP_STORAGE_PERCPU,
++	__BPF_CGROUP_STORAGE_MAX
++};
++
++#define MAX_BPF_CGROUP_STORAGE_TYPE __BPF_CGROUP_STORAGE_MAX
++
+ /* Non-opaque version of bpf_rb_node in uapi/linux/bpf.h */
+ struct bpf_rb_node_kern {
+ 	struct rb_node rb_node;
+@@ -635,13 +648,9 @@ struct bpf_prog_offload {
+ 	ANDROID_KABI_RESERVE(1);
+ };
+ 
+-enum bpf_cgroup_storage_type {
+-	BPF_CGROUP_STORAGE_SHARED,
+-	BPF_CGROUP_STORAGE_PERCPU,
+-	__BPF_CGROUP_STORAGE_MAX
+-};
+-
+-#define MAX_BPF_CGROUP_STORAGE_TYPE __BPF_CGROUP_STORAGE_MAX
++/* enum bpf_cgroup_storage_type + MAX_BPF_CGROUP_STORAGE_TYPE moved up before
++ * struct bpf_map_owner (qlenlen-227 fix, see above); removed from here to
++ * avoid a duplicate definition. */
+ 
+ /* The longest tracepoint has 12 args.
+  * See include/trace/bpf_probe.h
