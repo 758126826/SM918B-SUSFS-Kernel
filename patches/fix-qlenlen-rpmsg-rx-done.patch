@@ -1,0 +1,53 @@
+diff --git a/drivers/rpmsg/rpmsg_core.c b/drivers/rpmsg/rpmsg_core.c
+index 99a23b4d2..ca065456b 100644
+--- a/drivers/rpmsg/rpmsg_core.c
++++ b/drivers/rpmsg/rpmsg_core.c
+@@ -299,6 +299,28 @@ __poll_t rpmsg_poll(struct rpmsg_endpoint *ept, struct file *filp,
+ }
+ EXPORT_SYMBOL(rpmsg_poll);
+ 
++/**
++ * rpmsg_rx_done() - signal that the rx buffer has been consumed
++ * @ept: the rpmsg endpoint
++ * @data: the rx buffer
++ *
++ * This function should be called by the rpmsg client when the rx buffer
++ * has been consumed and can be released.
++ *
++ * Return: 0 on success, negative value on failure.
++ */
++int rpmsg_rx_done(struct rpmsg_endpoint *ept, void *data)
++{
++	if (WARN_ON(!ept))
++		return -EINVAL;
++
++	if (!ept->ops->rx_done)
++		return -EOPNOTSUPP;
++
++	return ept->ops->rx_done(ept, data);
++}
++EXPORT_SYMBOL(rpmsg_rx_done);
++
+ /**
+  * rpmsg_trysend_offchannel() - send a message using explicit src/dst addresses
+  * @ept: the rpmsg endpoint
+diff --git a/drivers/rpmsg/rpmsg_internal.h b/drivers/rpmsg/rpmsg_internal.h
+index 87b8101af..63fb3b4d4 100644
+--- a/drivers/rpmsg/rpmsg_internal.h
++++ b/drivers/rpmsg/rpmsg_internal.h
+@@ -57,6 +57,7 @@ struct rpmsg_device_ops {
+  * @trysend_offchannel:	see @rpmsg_trysend_offchannel(), optional
+  * @poll:		see @rpmsg_poll(), optional
+  * @get_mtu:		see @rpmsg_get_mtu(), optional
++ * @rx_done:		see @rpmsg_rx_done(), optional
+  *
+  * Indirection table for the operations that a rpmsg backend should implement.
+  * In addition to @destroy_ept, the backend must at least implement @send and
+@@ -77,6 +78,7 @@ struct rpmsg_endpoint_ops {
+ 	__poll_t (*poll)(struct rpmsg_endpoint *ept, struct file *filp,
+ 			     poll_table *wait);
+ 	ssize_t (*get_mtu)(struct rpmsg_endpoint *ept);
++	int (*rx_done)(struct rpmsg_endpoint *ept, void *data);
+ };
+ 
+ struct device *rpmsg_find_device(struct device *parent,
