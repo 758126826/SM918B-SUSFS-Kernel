@@ -1,0 +1,12 @@
+diff --git a/include/linux/blk-cgroup.h b/include/linux/blk-cgroup.h
+index 27c363f6b..c5eda86e4 100644
+--- a/include/linux/blk-cgroup.h
++++ b/include/linux/blk-cgroup.h
+@@ -92,6 +92,7 @@ struct blkg_policy_data {
+ 	/* the blkg and policy id this per-policy data belongs to */
+ 	struct blkcg_gq			*blkg;
+ 	int				plid;
++	bool				online;
+ };
+ 
+ /*
