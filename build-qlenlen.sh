@@ -69,6 +69,8 @@ SNDUSBUNUSED_FIX_PATCH="$ROOT/patches/fix-qlenlen-snd-usb-init-sample-rate-unuse
 # SHA-256：fix-qlenlen-snd-usb-init-sample-rate-unused.patch af6cb6b02b80b47ddda1685e3b6eb060178fb15c22f71a1db733604ffea6dc1c
 SNDUSBINC_FIX_PATCH="$ROOT/patches/fix-qlenlen-snd-usb-implicit-pcm-include.patch"
 # SHA-256：fix-qlenlen-snd-usb-implicit-pcm-include.patch c4558ed523beca12df86b57c815b757e435b0d84de6d6b220217b53aac4d1862
+RPMSGRXDONE_FIX_PATCH="$ROOT/patches/fix-qlenlen-rpmsg-rx-done.patch"
+# SHA-256：fix-qlenlen-rpmsg-rx-done.patch c263961f5351495f964a56abc21eab29204bf2a05698b830fe8965049f210501
 # SHA-256（2026-12-07 生成时核对过）：
 #   qlenlen-227-lts.patch.xz         6a4f2176e73301c892696c7f07e67b1c0f0029a922a02544b0194006987af6c4
 #   qlenlen-227-integration.patch.xz ab838f0ffe7ce05eb4007e4d0f1ab88b6347219076ef919bcfb8da6ce6c33095
@@ -140,6 +142,8 @@ sha256sum "$SNDUSBDECL_FIX_PATCH" | grep -q "^958f3a10c61b0d61ed39dcfab1aae93b1b
 sha256sum "$SNDUSBUNUSED_FIX_PATCH" | grep -q "^af6cb6b02b80b47ddda1685e3b6eb060178fb15c22f71a1db733604ffea6dc1c" || { echo "FAIL: snd-usb init_sample_rate 删除补丁 SHA-256 不对"; exit 1; }
 [ -f "$SNDUSBINC_FIX_PATCH" ] || { echo "FAIL: 找不到 $SNDUSBINC_FIX_PATCH"; exit 1; }
 sha256sum "$SNDUSBINC_FIX_PATCH" | grep -q "^c4558ed523beca12df86b57c815b757e435b0d84de6d6b220217b53aac4d1862" || { echo "FAIL: snd-usb implicit pcm include 补丁 SHA-256 不对"; exit 1; }
+[ -f "$RPMSGRXDONE_FIX_PATCH" ] || { echo "FAIL: 找不到 $RPMSGRXDONE_FIX_PATCH"; exit 1; }
+sha256sum "$RPMSGRXDONE_FIX_PATCH" | grep -q "^c263961f5351495f964a56abc21eab29204bf2a05698b830fe8965049f210501" || { echo "FAIL: rpmsg rx_done 补丁 SHA-256 不对"; exit 1; }
 
 # ---------- 1. 拉基线 197 ----------
 if [ ! -d "$SRC_DIR" ]; then
@@ -310,6 +314,12 @@ git apply --check -v "$SNDUSBINC_FIX_PATCH" || { echo "FAIL: snd-usb implicit pc
 git apply -v "$SNDUSBINC_FIX_PATCH"
 grep -q '#include "pcm.h"' sound/usb/implicit.c || { echo "FAIL: implicit.c 里 pcm.h 没引进来"; exit 1; }
 echo "snd-usb implicit pcm include 补丁已打上"
+echo "== 打 rpmsg rx_done 补丁（Run #26：qlenlen 的 rpmsg 是较新版本，rpmsg.h 有声明、rpmsg_char.c 有调用，但 rpmsg_core.c 里漏了 rpmsg_rx_done 定义，合并丢失；按上游实现补上。树里没有任何后端把 ept->rx_done 设为 true，所以这函数运行时不会被调到，只为消除链接错误） =="
+git apply --check -v "$RPMSGRXDONE_FIX_PATCH" || { echo "FAIL: rpmsg rx_done 补丁打不上，停止"; exit 1; }
+git apply -v "$RPMSGRXDONE_FIX_PATCH"
+grep -q "int rpmsg_rx_done(struct rpmsg_endpoint" drivers/rpmsg/rpmsg_core.c || { echo "FAIL: rpmsg_core.c 里 rpmsg_rx_done 定义没加上"; exit 1; }
+grep -q "EXPORT_SYMBOL(rpmsg_rx_done)" drivers/rpmsg/rpmsg_core.c || { echo "FAIL: rpmsg_rx_done 没导出符号"; exit 1; }
+echo "rpmsg rx_done 补丁已打上"
 # change_curseg：qlenlen 树声明和调用都是 3 参数，不用打 209 修复补丁；核对一致即可
 grep -q "change_curseg" fs/f2fs/segment.c && echo "change_curseg 在，声明/调用一致性由编译验证"
 REJ=$(find . -name '*.rej' -o -name '*.orig' | wc -l)
