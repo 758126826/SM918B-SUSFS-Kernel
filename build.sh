@@ -44,6 +44,14 @@ SUSFS_PATCH="kernel_patches/50_add_susfs_in_gki-android13-5.15.patch"
 SUKISU_REPO="https://github.com/SukiSU-Nova/SukiSU-Nova.git"
 SUKISU_BRANCH="builtin-new"
 SUKISU_COMMIT="5a3ec4145059ed2c4f22c70a16a28a616e104c33"
+# KernelPatch（K2P 用，2026-12-07）：SukiSU 专用 KP 分支，只用 main HEAD（ABI v2，和 builtin-new
+# 驱动的桥对得上）。0.14.0 tag 是 ABI v1，对不上驱动，用了管理器仍显示不支持，所以不用 tag；
+# 也不要用 0.14.0 的 patch_linux 资产（它嵌 1 字节 kpimg、永远 exit 0，是假成功）。
+# 下面 KP_COMMIT 是 2026-12-07 查到的 main HEAD（1c5b608），写在这里备查；实际构建时克隆
+# main HEAD（--depth 1），并核对 supercall.h 里 SUKISU_KPM_ABI_VERSION 必须是 2，
+# 如果上游以后改了 ABI，构建会明确失败，而不是悄悄打出一个对不上的 kpimg。
+KP_REPO="https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch.git"
+KP_COMMIT="1c5b608916357ac86a94cc736e235db1fac4a29d"
 PR1072_PATCH="$ROOT/patches/1072-sucompat-static-key.patch"
 # Run #3 修复（见 work/RUN3_FIX_2026-12-07.md）：
 #   189 适配补丁：原版 50_add 补丁的 8 个 hunk 按 189 树的三星上下文改过，其余 127 个 hunk 与原版完全一致
@@ -377,6 +385,64 @@ apply_tuning_k2es() {
   grep -q 'avd\.seqno = 1; /\* K2S' "$selinuxfs" || { echo "FAIL: sed 打完后 $selinuxfs 里找不到 K2S seqno 修复行，停止"; exit 1; }
   echo "K2ES：省电两项 + seqno 修复都已加上（WQ_POWER_EFFICIENT_DEFAULT=y、EDAC 已关、avd.seqno = 1）"
 }
+apply_tuning_k2p() {
+  # K2P（内核补丁版，2026-12-07）：K2D + KernelPatch，只开 KPM，不做其他改动。
+  # 调优和 K2D 完全一样（只开 KPM）；KP 是编完后用 kptools 打进 Image 的二进制补丁（见 patch_kp），
+  # 不改任何 Kconfig，所以 K2P 配置与 K2D 完全相同；守卫仍按 K2P 校验（差异只能是 CONFIG_KPM）。
+  # 不动 SLUB_DEBUG、SCHED_DEBUG、DEBUG_KERNEL 或任何省电项；不动三星配置。
+  apply_tuning_k2d
+}
+patch_kp() {
+  # K2P：把 KernelPatch 打进已编好的 Image（编后二进制补丁，不动内核源码、不动 Kconfig）。
+  # 流程（研究报告 KP_RESEARCH_2026-12-07.md 第 2、5 节；参考 GKI_KernelSU_SUSFS 的 kpm-patch action）：
+  #   (1) 克隆 SukiSU KP 分支 main HEAD（必须是 ABI v2，和 builtin-new 驱动的桥对得上；
+  #       0.14.0 tag 是 ABI v1，对不上驱动，用了管理器仍显示不支持，所以不用 tag，只用 main HEAD，
+  #       并核对 kernel/patch/sukisu/supercall.h 里 SUKISU_KPM_ABI_VERSION 必须是 2，
+  #       上游以后改了 ABI 会明确失败，不会悄悄打出一个对不上的 kpimg）。
+  #   (2) 现编 kptools-linux（宿主 gcc + cmake，tools/ 里编）和 kpimg-linux
+  #       （ARM64 交叉工具链 gcc-aarch64-linux-gnu，kernel/ 里 TARGET_COMPILE=aarch64-linux-gnu- 编；
+  #       不用仓库自带 build.sh 里的 Android/NDK 部分，那个要 NDK，CI 里没有）。
+  #   (3) ./kptools-linux -p -i Image -k kpimg -o oImage 打补丁（SukiSU KP 不用 --skey）。
+  #   (4) 校验：kptools -l -i oImage 必须输出 patched=true；strings 必须找到 KernelPatch；
+  #       再重查 vermagic（kptools 不应改版本串，但必须实测），带 + 就失败。
+  #   (5) 用打过补丁的 oImage 替换原 Image，后面打包用的就是它。
+  # 注意：不要用 0.14.0 的 patch_linux 资产（它嵌 1 字节 kpimg、永远 exit 0，是假成功）。
+  # 开机风险：ABI v2 SukiSU KP 在 Pixel 6 Pro 上实测 0/4 能开机（0xcbea APC Watchdog Early），
+  # 三星结果未知；用户已知情并确认编（备份已确认）。
+  # 时序：build_one 编完、打包之前执行；此时 $WORKDIR/Image-k2p-$KERNEL_VERSION 已存在。
+  local tag="$1"
+  local img="$WORKDIR/Image-$tag-$KERNEL_VERSION"
+  local kpdir="$WORKDIR/sukisu-kp"
+  [ -f "$img" ] || { echo "FAIL: 找不到 $img（内核还没编好？），停止"; exit 1; }
+  echo "== K2P：克隆 SukiSU KernelPatch（main HEAD，ABI v2） =="
+  if [ ! -d "$kpdir" ]; then
+    git clone --depth 1 "$KP_REPO" "$kpdir" || { echo "FAIL: 克隆 SukiSU KP 仓库失败，停止"; exit 1; }
+  fi
+  (cd "$kpdir" && git rev-parse HEAD | tee "$WORKDIR/kp_commit.txt")
+  KP_HEAD=$(cat "$WORKDIR/kp_commit.txt")
+  echo "SukiSU KP commit：$KP_HEAD"
+  grep -q "#define SUKISU_KPM_ABI_VERSION 2" "$kpdir/kernel/patch/sukisu/supercall.h" || { echo "FAIL: SukiSU KP 的 supercall.h 里 SUKISU_KPM_ABI_VERSION 不是 2（main HEAD 变了？），停止"; exit 1; }
+  echo "== K2P：编 kptools-linux（宿主 gcc + cmake） =="
+  mkdir -p "$kpdir/tools/build"
+  (cd "$kpdir/tools/build" && cmake .. && make -j"$JOBS") || { echo "FAIL: kptools-linux 编译失败，停止"; exit 1; }
+  [ -x "$kpdir/tools/build/kptools" ] || { echo "FAIL: 编完找不到 $kpdir/tools/build/kptools，停止"; exit 1; }
+  cp "$kpdir/tools/build/kptools" "$WORKDIR/kptools-linux"
+  echo "== K2P：编 kpimg-linux（ARM64 交叉工具链） =="
+  (cd "$kpdir/kernel" && make TARGET_COMPILE=aarch64-linux-gnu- -j"$JOBS") || { echo "FAIL: kpimg-linux 编译失败，停止"; exit 1; }
+  [ -f "$kpdir/kernel/kpimg" ] || { echo "FAIL: 编完找不到 $kpdir/kernel/kpimg，停止"; exit 1; }
+  cp "$kpdir/kernel/kpimg" "$WORKDIR/kpimg-linux"
+  "$WORKDIR/kptools-linux" -v -k "$WORKDIR/kpimg-linux" || { echo "FAIL: kptools 读 kpimg 版本失败，停止"; exit 1; }
+  echo "== K2P：打补丁 ./kptools-linux -p -i Image -k kpimg -o oImage =="
+  "$WORKDIR/kptools-linux" -p -i "$img" -k "$WORKDIR/kpimg-linux" -o "$img.patched" || { echo "FAIL: kptools 打补丁失败，停止"; exit 1; }
+  echo "== K2P：校验打过补丁的 Image =="
+  "$WORKDIR/kptools-linux" -l -i "$img.patched" | tee "$WORKDIR/kp_patch_check.txt"
+  grep -q "patched=true" "$WORKDIR/kp_patch_check.txt" || { echo "FAIL: kptools -l 没看到 patched=true，补丁没打进去，停止"; exit 1; }
+  strings "$img.patched" | grep -qi "KernelPatch" || { echo "FAIL: 打过补丁的 Image 里找不到 KernelPatch 字串，停止"; exit 1; }
+  strings "$img.patched" | grep -qF "5.15.178-android13-8-31998796-abS918BXXS8EZA1 SMP preempt mod_unload modversions aarch64" || { echo "FAIL: 打过补丁的 Image vermagic 变了，停止"; exit 1; }
+  strings "$img.patched" | grep -q "5\.15\.178-android13-8-31998796-abS918BXXS8EZA1+" && { echo "FAIL: 打过补丁的 Image vermagic 末尾带 +，停止"; exit 1; }
+  mv "$img.patched" "$img"
+  echo "K2P：KernelPatch 已打进 $img（commit $KP_HEAD，ABI v2），kptools -l 显示 patched=true"
+}
 set_version_string() {
   # 用户 2026-12-07 07:21 要求：所有内核的版本信息都改成系统原始内核的信息。
   #   REL='5.15.178-android13-8-31998796-abS918BXXS8EZA1'
@@ -547,6 +613,27 @@ guard_k2es_config() {
   grep -q "^# CONFIG_EDAC is not set" "$new" || { echo "FAIL: K2ES 里 CONFIG_EDAC 没关掉"; exit 1; }
   echo "K2ES 守卫通过：三星配置、HZ/抢占/BTI/SELinux/PSI/限频框架/governor/清理工具都没动，SLUB/SCHED/DEBUG_KERNEL 没动，差异只有 KPM + WQ_POWER_EFFICIENT_DEFAULT + EDAC"
 }
+# K2P 守卫：与 guard_k2d_config 完全相同（K2P = K2D + KernelPatch，而 KP 是编完后用 kptools
+# 打进 Image 的二进制补丁，不改任何 Kconfig，所以 K2P 与 K2D 的配置差异应为零；
+# 三星配置零改动、受保护配置零改动、差异只能是 CONFIG_KPM（+ 驱动换代的 KSU 符号）。
+guard_k2p_config() {
+  local base="$1" new="$2"
+  echo "== K2P 守卫：三星配置 + 受保护配置必须 0 改动，差异只能是 CONFIG_KPM（+ 驱动换代的 KSU 符号） =="
+  for p in CONFIG_SEC_ CONFIG_SAMSUNG_ CONFIG_KNOX_; do
+    if ! diff <(grep "^$p" "$base" | sort) <(grep "^$p" "$new" | sort) >/dev/null; then
+      echo "FAIL: $p 在 K1→K2P 间变了（三星配置不许动），停止"; diff <(grep "^$p" "$base" | sort) <(grep "^$p" "$new" | sort) | head -20; exit 1
+    fi
+  done
+  for s in CONFIG_HZ CONFIG_PREEMPT CONFIG_PREEMPT_VOLUNTARY CONFIG_ARM64_BTI_KERNEL CONFIG_SECURITY_SELINUX CONFIG_PSI CONFIG_CPU_FREQ CONFIG_CPU_FREQ_GOV_SCHEDUTIL CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL CONFIG_KASAN CONFIG_KCSAN CONFIG_KMSAN CONFIG_UBSAN; do
+    a=$(grep "^$s=" "$base" || echo "$s=missing"); b=$(grep "^$s=" "$new" || echo "$s=missing")
+    [ "$a" = "$b" ] || { echo "FAIL: 受保护符号 $s 变了（$a → $b），停止"; exit 1; }
+  done
+  # 严格差异检查：去掉驱动换代的 CONFIG_KSU_* 行之后，剩下的差异只能是 CONFIG_KPM。
+  extra=$(diff "$base" "$new" | grep -E '^[<>]' | grep -v 'CONFIG_KSU' | grep -v '^[<>] # CONFIG_KPM is not set' | grep -v '^[<>] CONFIG_KPM=' || true)
+  [ -z "$extra" ] || { echo "FAIL: K1→K2P 间除了 CONFIG_KPM（和驱动换代的 KSU 符号）还有其他变化，停止"; echo "$extra" | head -20; exit 1; }
+  grep -q "^CONFIG_KPM=y" "$new" || { echo "FAIL: K2P 里没有 CONFIG_KPM=y"; exit 1; }
+  echo "K2P 守卫通过：三星配置、HZ/抢占/BTI/SELinux/PSI/限频框架/governor/清理工具都没动，差异只有 CONFIG_KPM"
+}
 export KBUILD_BUILD_VERSION=1
 export KBUILD_BUILD_TIMESTAMP="Mon Jan 5 06:08:27 UTC 2026"
 # vermagic 修复（2026-12-07：末尾多一个 + 会导致 366 个原厂模块全加载失败）。
@@ -588,7 +675,7 @@ build_one() {
   echo "OK: $tag 自检通过"
 }
 
-# BUILD_SCOPE：k1 只编 K1；k2 只编 K2（不编 K1/K3，省时间）；k2d 只编 K2D（只换驱动 + KPM，不做省电改动）；k2k 只编 K2K（K2D + 删 Knox，实测内核里无 Knox Kconfig 项可删，故与 K2D 配置相同）；k2e 只编 K2E（K2D + A 档省电两项：开 WQ_POWER_EFFICIENT_DEFAULT、关 EDAC，已验证安全）；k2s 只编 K2S（K2D + SELinux seqno 隐藏修复：在 susfs_sel_write_access 里加 avd.seqno = 1，不改配置）；k2es 只编 K2ES（K2E + SELinux seqno 隐藏修复：省电两项 + avd.seqno = 1）；all 编 K1/K2/K3（默认）。
+# BUILD_SCOPE：k1 只编 K1；k2 只编 K2（不编 K1/K3，省时间）；k2d 只编 K2D（只换驱动 + KPM，不做省电改动）；k2k 只编 K2K（K2D + 删 Knox，实测内核里无 Knox Kconfig 项可删，故与 K2D 配置相同）；k2e 只编 K2E（K2D + A 档省电两项：开 WQ_POWER_EFFICIENT_DEFAULT、关 EDAC，已验证安全）；k2s 只编 K2S（K2D + SELinux seqno 隐藏修复：在 susfs_sel_write_access 里加 avd.seqno = 1，不改配置）；k2es 只编 K2ES（K2E + SELinux seqno 隐藏修复：省电两项 + avd.seqno = 1）；k2p 只编 K2P（K2D + KernelPatch：编完后用 kptools 把 SukiSU KP main HEAD（ABI v2）的 kpimg 打进 Image，让管理器显示 KPM 支持）；all 编 K1/K2/K3（默认）。
 # k2/k2d 单编时不编 K1，所以守卫的 K1 基线用仓库里存的 configs/k1-209-baseline.config
 # （Run #27 K1-209 的 .config，与已发给 Young 并刷机成功的包 byte-identical 的那版），
 # 而不是本轮现编的 config-k1。注意：K1 基线是旧 builtin 驱动（4bec532）下编出的，
@@ -661,6 +748,20 @@ case "${BUILD_SCOPE:-all}" in
     [ -f "$ROOT/configs/k1-209-baseline.config" ] || { echo "FAIL: 找不到 K1 基线配置 $ROOT/configs/k1-209-baseline.config"; exit 1; }
     guard_k2es_config "$ROOT/configs/k1-209-baseline.config" "$WORKDIR/config-k2es-$KERNEL_VERSION.txt"
     ;;
+  k2p)
+    # K2P：K2D + KernelPatch（见 patch_kp）：只开 KPM（见 apply_tuning_k2p），
+    # 编完后用 kptools 把 SukiSU KP main HEAD（ABI v2）的 kpimg 打进 Image，再打包。
+    # KP 是编后二进制补丁，不改配置，所以 K2P 配置与 K2D 完全相同；守卫仍按 K2P 校验（差异只能是 CONFIG_KPM）。
+    # 开机风险：ABI v2 SukiSU KP 在 Pixel 6 Pro 上实测 0/4 能开机（0xcbea APC Watchdog Early），
+    # 三星结果未知；用户已知情并确认编（备份已确认）。
+    enable_susfs_base
+    set_version_string
+    apply_tuning_k2p
+    build_one "k2p"
+    patch_kp "k2p"
+    [ -f "$ROOT/configs/k1-209-baseline.config" ] || { echo "FAIL: 找不到 K1 基线配置 $ROOT/configs/k1-209-baseline.config"; exit 1; }
+    guard_k2p_config "$ROOT/configs/k1-209-baseline.config" "$WORKDIR/config-k2p-$KERNEL_VERSION.txt"
+    ;;
   all)
     # K1：原包 + builtin-new 驱动 + SUSFS（M5 已关 MODULE_SIG_FORCE）
     enable_susfs_base
@@ -682,7 +783,7 @@ case "${BUILD_SCOPE:-all}" in
     guard_k2_config "$WORKDIR/config-k1-$KERNEL_VERSION.txt" "$WORKDIR/config-k3-$KERNEL_VERSION.txt"
     ;;
   *)
-    echo "FAIL: BUILD_SCOPE 只能是 k1、k2、k2d、k2k、k2e、k2s、k2es 或 all（实际 ${BUILD_SCOPE:-all}）"; exit 1 ;;
+    echo "FAIL: BUILD_SCOPE 只能是 k1、k2、k2d、k2k、k2e、k2s、k2es、k2p 或 all（实际 ${BUILD_SCOPE:-all}）"; exit 1 ;;
 esac
 
 # ---------- 7. 打包（规格 §8，M7/M8） ----------
@@ -730,6 +831,12 @@ elif [ "${BUILD_SCOPE:-all}" = "k2es" ]; then
   # 不改仓库里的 anykernel.sh；K1/K2/K2D/K2K/K2E/K2S/K3 的包仍用各自的串）。
   sed -i 's|^kernel.string=.*|kernel.string=SM-S918B 5.15.178-android13-8-31998796-abS918BXXS8EZA1 + SukiSU builtin + SUSFS + K2ES 省电隐藏版|' anykernel3/anykernel.sh
   grep -q "K2ES 省电隐藏版" anykernel3/anykernel.sh || { echo "FAIL: anykernel.sh 的 kernel.string 没改成 K2ES 省电隐藏版"; exit 1; }
+elif [ "${BUILD_SCOPE:-all}" = "k2p" ]; then
+  TAGS="k2p"
+  # K2P 包的 kernel.string 写明 K2P 内核补丁版（只改打包用的副本 anykernel3/anykernel.sh，
+  # 不改仓库里的 anykernel.sh；K1/K2/K2D/K2K/K2E/K2S/K2ES/K3 的包仍用各自的串）。
+  sed -i 's|^kernel.string=.*|kernel.string=SM-S918B 5.15.178-android13-8-31998796-abS918BXXS8EZA1 + SukiSU builtin + SUSFS + K2P 内核补丁版|' anykernel3/anykernel.sh
+  grep -q "K2P 内核补丁版" anykernel3/anykernel.sh || { echo "FAIL: anykernel.sh 的 kernel.string 没改成 K2P 内核补丁版"; exit 1; }
 else
   TAGS="k1 k2 k3"
 fi
@@ -746,6 +853,8 @@ for tag in $TAGS; do
     OUT="SM918B-SUSFS-K2S-5.15.$KERNEL_VERSION-android13.zip"
   elif [ "$tag" = "k2es" ]; then
     OUT="SM918B-SUSFS-K2ES-5.15.$KERNEL_VERSION-android13.zip"
+  elif [ "$tag" = "k2p" ]; then
+    OUT="SM918B-SUSFS-K2P-5.15.$KERNEL_VERSION-android13.zip"
   else
     OUT="SM918B-SUSFS-K${tag#k}-5.15.$KERNEL_VERSION-android13.zip"
   fi
@@ -800,6 +909,13 @@ elif [ "${BUILD_SCOPE:-all}" = "k2es" ]; then
 # seqno 修复是改 C 代码不改配置，故 K2ES 与 K2E 配置相同），再对 K2ES 的 zip 和 Image 做 SHA256SUMS。
 diff -u "$ROOT/configs/k1-209-baseline.config" "config-k2es-$KERNEL_VERSION.txt" || true
 (cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K2ES-5.15.$KERNEL_VERSION-android13.zip" "Image-k2es-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
+ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
+elif [ "${BUILD_SCOPE:-all}" = "k2p" ]; then
+# k2p 单编：把 K2P 配置与仓库里的 K1 基线逐行打出来（人眼复核：只能是 CONFIG_KPM + 驱动换代的 KSU 符号，
+# KP 是编后打进 Image 的二进制补丁，不改配置，故 K2P 与 K2D 配置相同），再对 K2P 的 zip 和 Image 做 SHA256SUMS。
+# 注意：这里的 Image-k2p 是打过补丁的 oImage（patch_kp 已替换），SHA256SUMS 里记的就是打过补丁的 Image。
+diff -u "$ROOT/configs/k1-209-baseline.config" "config-k2p-$KERNEL_VERSION.txt" || true
+(cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K2P-5.15.$KERNEL_VERSION-android13.zip" "Image-k2p-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
 ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
 else
 (cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K1-5.15.$KERNEL_VERSION-android13.zip" "Image-k1-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
