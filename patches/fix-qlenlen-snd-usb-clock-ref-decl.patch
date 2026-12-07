@@ -1,0 +1,14 @@
+diff --git a/sound/usb/endpoint.c b/sound/usb/endpoint.c
+index 0671f9931..e377040d9 100644
+--- a/sound/usb/endpoint.c
++++ b/sound/usb/endpoint.c
+@@ -1342,6 +1342,9 @@ static int sync_ep_set_params(struct snd_usb_endpoint *ep)
+  * An endpoint must be configured before it can be started.
+  * An endpoint that is already running can not be reconfigured.
+  */
++static int update_clock_ref_rate(struct snd_usb_audio *chip,
++				 struct snd_usb_endpoint *ep);
++
+ int snd_usb_endpoint_set_params(struct snd_usb_audio *chip,
+ 				struct snd_usb_endpoint *ep)
+ {
