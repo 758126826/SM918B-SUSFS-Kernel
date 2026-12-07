@@ -1,0 +1,169 @@
+diff --git a/fs/ceph/xattr.c b/fs/ceph/xattr.c
+index 61cd54a75..6faef163b 100644
+--- a/fs/ceph/xattr.c
++++ b/fs/ceph/xattr.c
+@@ -1331,7 +1331,7 @@ int ceph_security_init_secctx(struct dentry *dentry, umode_t mode,
+ 	int err;
+ 
+ 	err = security_dentry_init_security(dentry, mode, &dentry->d_name,
+-					    &name, &as_ctx->sec_ctx,
++					    &as_ctx->sec_ctx,
+ 					    &as_ctx->sec_ctxlen);
+ 	if (err < 0) {
+ 		WARN_ON_ONCE(err != -EOPNOTSUPP);
+@@ -1355,6 +1355,7 @@ int ceph_security_init_secctx(struct dentry *dentry, umode_t mode,
+ 	 * It only supports single security module and only selinux has
+ 	 * dentry_init_security hook.
+ 	 */
++	name = XATTR_NAME_SELINUX;
+ 	name_len = strlen(name);
+ 	err = ceph_pagelist_reserve(pagelist,
+ 				    4 * 2 + name_len + as_ctx->sec_ctxlen);
+diff --git a/fs/f2fs/super.c b/fs/f2fs/super.c
+index c8bb01c5e..48ab084d5 100644
+--- a/fs/f2fs/super.c
++++ b/fs/f2fs/super.c
+@@ -4492,14 +4492,14 @@ static int f2fs_fill_super(struct super_block *sb, void *data, int silent)
+ 	sbi->valid_super_block = valid_super_block;
+ 	init_f2fs_rwsem(&sbi->gc_lock);
+ 	mutex_init(&sbi->writepages);
+-	init_rwsem(&sbi->cp_global_sem);
++	init_f2fs_rwsem(&sbi->cp_global_sem);
+ #ifdef CONFIG_DEBUG_LOCK_ALLOC
+ 	lockdep_register_key(&sbi->cp_global_sem_key);
+-	lockdep_set_class(&sbi->cp_global_sem,
++	lockdep_set_class(&sbi->cp_global_sem.internal_rwsem,
+ 					&sbi->cp_global_sem_key);
+ #endif
+-	init_rwsem(&sbi->node_write);
+-	init_rwsem(&sbi->node_change);
++	init_f2fs_rwsem(&sbi->node_write);
++	init_f2fs_rwsem(&sbi->node_change);
+ 
+ 	/* disallow all the data/node/meta page writes */
+ 	set_sbi_flag(sbi, SBI_POR_DOING);
+diff --git a/fs/fuse/dir.c b/fs/fuse/dir.c
+index 28c641b97..5f73e7eed 100644
+--- a/fs/fuse/dir.c
++++ b/fs/fuse/dir.c
+@@ -666,7 +666,7 @@ static int get_security_context(struct dentry *entry, umode_t mode,
+ 	size_t namelen;
+ 
+ 	err = security_dentry_init_security(entry, mode, &entry->d_name,
+-					    &name, &ctx, &ctxlen);
++					    &ctx, &ctxlen);
+ 	if (err) {
+ 		if (err != -EOPNOTSUPP)
+ 			goto out_err;
+@@ -676,6 +676,7 @@ static int get_security_context(struct dentry *entry, umode_t mode,
+ 	}
+ 
+ 	if (ctxlen) {
++		name = XATTR_NAME_SELINUX;
+ 		nr_ctx = 1;
+ 		namelen = strlen(name) + 1;
+ 		err = -EIO;
+diff --git a/fs/nfs/nfs4proc.c b/fs/nfs/nfs4proc.c
+index 01a683409..69c389d28 100644
+--- a/fs/nfs/nfs4proc.c
++++ b/fs/nfs/nfs4proc.c
+@@ -132,8 +132,7 @@ nfs4_label_init_security(struct inode *dir, struct dentry *dentry,
+ 	label->label = NULL;
+ 
+ 	err = security_dentry_init_security(dentry, sattr->ia_mode,
+-				&dentry->d_name, NULL,
+-				(void **)&label->label, &label->len);
++				&dentry->d_name, (void **)&label->label, &label->len);
+ 	if (err == 0)
+ 		return label;
+ 
+diff --git a/include/linux/lsm_hook_defs.h b/include/linux/lsm_hook_defs.h
+index 5eb684190..da79e7ef1 100644
+--- a/include/linux/lsm_hook_defs.h
++++ b/include/linux/lsm_hook_defs.h
+@@ -83,8 +83,7 @@ LSM_HOOK(int, 0, sb_add_mnt_opt, const char *option, const char *val,
+ LSM_HOOK(int, 0, move_mount, const struct path *from_path,
+ 	 const struct path *to_path)
+ LSM_HOOK(int, 0, dentry_init_security, struct dentry *dentry,
+-	 int mode, const struct qstr *name, const char **xattr_name,
+-	 void **ctx, u32 *ctxlen)
++	 int mode, const struct qstr *name, void **ctx, u32 *ctxlen)
+ LSM_HOOK(int, 0, dentry_create_files_as, struct dentry *dentry, int mode,
+ 	 struct qstr *name, const struct cred *old, struct cred *new)
+ 
+diff --git a/include/linux/security.h b/include/linux/security.h
+index 851091ebe..2f7bd36ce 100644
+--- a/include/linux/security.h
++++ b/include/linux/security.h
+@@ -320,8 +320,7 @@ int security_add_mnt_opt(const char *option, const char *val,
+ 				int len, void **mnt_opts);
+ int security_move_mount(const struct path *from_path, const struct path *to_path);
+ int security_dentry_init_security(struct dentry *dentry, int mode,
+-				  const struct qstr *name,
+-				  const char **xattr_name, void **ctx,
++				  const struct qstr *name, void **ctx,
+ 				  u32 *ctxlen);
+ int security_dentry_create_files_as(struct dentry *dentry, int mode,
+ 					struct qstr *name,
+@@ -745,7 +744,6 @@ static inline void security_inode_free(struct inode *inode)
+ static inline int security_dentry_init_security(struct dentry *dentry,
+ 						 int mode,
+ 						 const struct qstr *name,
+-						 const char **xattr_name,
+ 						 void **ctx,
+ 						 u32 *ctxlen)
+ {
+diff --git a/security/security.c b/security/security.c
+index 66f8985be..e8bd6701a 100644
+--- a/security/security.c
++++ b/security/security.c
+@@ -1085,12 +1085,20 @@ void security_inode_free(struct inode *inode)
+ }
+ 
+ int security_dentry_init_security(struct dentry *dentry, int mode,
+-				  const struct qstr *name,
+-				  const char **xattr_name, void **ctx,
+-				  u32 *ctxlen)
++					const struct qstr *name, void **ctx,
++					u32 *ctxlen)
+ {
+-	return call_int_hook(dentry_init_security, -EOPNOTSUPP, dentry, mode,
+-				name, xattr_name, ctx, ctxlen);
++	struct security_hook_list *hp;
++	int rc = -EOPNOTSUPP;
++
++	hlist_for_each_entry(hp, &security_hook_heads.dentry_init_security,
++			     list) {
++		rc = hp->hook.dentry_init_security(dentry, mode, name, ctx,
++						   ctxlen);
++		if (rc != LSM_RET_DEFAULT(dentry_init_security))
++			break;
++	}
++	return rc;
+ }
+ EXPORT_SYMBOL(security_dentry_init_security);
+ 
+diff --git a/security/selinux/hooks.c b/security/selinux/hooks.c
+index 955481440..01182f700 100644
+--- a/security/selinux/hooks.c
++++ b/security/selinux/hooks.c
+@@ -2968,8 +2968,7 @@ static void selinux_inode_free_security(struct inode *inode)
+ }
+ 
+ static int selinux_dentry_init_security(struct dentry *dentry, int mode,
+-					const struct qstr *name,
+-					const char **xattr_name, void **ctx,
++					const struct qstr *name, void **ctx,
+ 					u32 *ctxlen)
+ {
+ 	u32 newsid;
+@@ -2982,9 +2981,6 @@ static int selinux_dentry_init_security(struct dentry *dentry, int mode,
+ 	if (rc)
+ 		return rc;
+ 
+-	if (xattr_name)
+-		*xattr_name = XATTR_NAME_SELINUX;
+-
+ 	return security_sid_to_context(&selinux_state, newsid, (char **)ctx,
+ 				       ctxlen);
+ }
