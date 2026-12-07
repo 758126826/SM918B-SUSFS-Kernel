@@ -33,6 +33,8 @@ DATA_FIX_PATCH="$ROOT/patches/fix-qlenlen-f2fs-data-bio-list-lock.patch"
 # SHA-256：fix-qlenlen-f2fs-data-bio-list-lock.patch 230af3b20500c8f0519911b7cbe9dacad8a8fbb02a36c0021fb643b006a81aa5
 BLKCG_FIX_PATCH="$ROOT/patches/fix-qlenlen-blk-cgroup-online.patch"
 # SHA-256：fix-qlenlen-blk-cgroup-online.patch 8b5e67f9609329c5b34a25fd82b92c782eb89bcad144afaefff69c4387e15b8a
+SYSFS_FIX_PATCH="$ROOT/patches/fix-qlenlen-f2fs-sysfs.patch"
+# SHA-256：fix-qlenlen-f2fs-sysfs.patch 34223fbd13abcab3f2aee9e1bebe0f9c867ee8172346bccabdd8944805f05064
 # SHA-256（2026-12-07 生成时核对过）：
 #   qlenlen-227-lts.patch.xz         6a4f2176e73301c892696c7f07e67b1c0f0029a922a02544b0194006987af6c4
 #   qlenlen-227-integration.patch.xz ab838f0ffe7ce05eb4007e4d0f1ab88b6347219076ef919bcfb8da6ce6c33095
@@ -68,6 +70,8 @@ sha256sum "$DENTRY_FIX_PATCH" | grep -q "^c1d7f27464bc6fed93b8ed5ff7d7229b20a135
 sha256sum "$DATA_FIX_PATCH" | grep -q "^230af3b20500c8f0519911b7cbe9dacad8a8fbb02a36c0021fb643b006a81aa5" || { echo "FAIL: f2fs data 修复补丁 SHA-256 不对"; exit 1; }
 [ -f "$BLKCG_FIX_PATCH" ] || { echo "FAIL: 找不到 $BLKCG_FIX_PATCH"; exit 1; }
 sha256sum "$BLKCG_FIX_PATCH" | grep -q "^8b5e67f9609329c5b34a25fd82b92c782eb89bcad144afaefff69c4387e15b8a" || { echo "FAIL: blk-cgroup 修复补丁 SHA-256 不对"; exit 1; }
+[ -f "$SYSFS_FIX_PATCH" ] || { echo "FAIL: 找不到 $SYSFS_FIX_PATCH"; exit 1; }
+sha256sum "$SYSFS_FIX_PATCH" | grep -q "^34223fbd13abcab3f2aee9e1bebe0f9c867ee8172346bccabdd8944805f05064" || { echo "FAIL: f2fs sysfs 修复补丁 SHA-256 不对"; exit 1; }
 
 # ---------- 1. 拉基线 197 ----------
 if [ ! -d "$SRC_DIR" ]; then
@@ -130,6 +134,12 @@ git apply --check -v "$BLKCG_FIX_PATCH" || { echo "FAIL: blk-cgroup 修复补丁
 git apply -v "$BLKCG_FIX_PATCH"
 grep -qE "bool[[:space:]]+online;" include/linux/blk-cgroup.h || { echo "FAIL: blk-cgroup.h 里 online 成员没加上"; exit 1; }
 echo "blk-cgroup 修复补丁已打上"
+echo "== 打 f2fs sysfs 修复补丁（Run #14：F2FS_RW_ATTR_640 少传一个参数，gc_thread 当指针用） =="
+git apply --check -v "$SYSFS_FIX_PATCH" || { echo "FAIL: f2fs sysfs 修复补丁打不上，停止"; exit 1; }
+git apply -v "$SYSFS_FIX_PATCH"
+grep -q "sbi->gc_thread.f2fs_gc_task" fs/f2fs/sysfs.c || { echo "FAIL: sysfs.c 里 gc_thread 没改成结构体访问"; exit 1; }
+grep -q "sizeof_field(struct struct_name, elname))" fs/f2fs/sysfs.c || { echo "FAIL: sysfs.c 里 F2FS_RW_ATTR_640 没补上 sizeof_field"; exit 1; }
+echo "f2fs sysfs 修复补丁已打上"
 # change_curseg：qlenlen 树声明和调用都是 3 参数，不用打 209 修复补丁；核对一致即可
 grep -q "change_curseg" fs/f2fs/segment.c && echo "change_curseg 在，声明/调用一致性由编译验证"
 REJ=$(find . -name '*.rej' -o -name '*.orig' | wc -l)
