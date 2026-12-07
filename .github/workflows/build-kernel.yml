@@ -13,11 +13,11 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: "编哪些：k1 只编 K1，all 编 K1/K2/K3"
+        description: "编哪些：k1 只编 K1，k2 只编 K2-209（不编 189/227/qlenlen），all 编 K1/K2/K3"
         required: false
         default: "k1"
         type: choice
-        options: [k1, all]
+        options: [k1, k2, all]
       diag:
         description: "诊断模式：只编 qlenlen-227，用 -k 一次收集全部编译错误，不出包"
         required: false
@@ -26,6 +26,7 @@ on:
 
 jobs:
   build:
+    if: ${{ inputs.scope != 'k2' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 240
     strategy:
@@ -127,11 +128,107 @@ jobs:
             work/System.map-*-${{ matrix.version }}
           if-no-files-found: warn
 
+  # K2-209 单编（2026-12-07，scope=k2）：只编 K2-209，不编 189/227/qlenlen。
+  # build.sh 里 BUILD_SCOPE=k2 时只编 k2，守卫的 K1 基线用仓库里存的 configs/k1-209-baseline.config。
+  # 注意：K2 的 zip 名是 SM918B-SUSFS-K2-5.15.209-android13.zip（不是 K1），Verify 步骤按 K2 校验。
+  build-k2:
+    if: ${{ inputs.scope == 'k2' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    env:
+      CI: "true"
+      KERNEL_VERSION: "209"
+      DEFCONFIG: "gki_defconfig"
+      CLANG_VERSION: "r450784e"
+      BUILD_SCOPE: "k2"
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo fallocate -l 8G /swapfile-kernel || sudo dd if=/dev/zero of=/swapfile-kernel bs=1M count=8192
+          sudo chmod 600 /swapfile-kernel && sudo mkswap /swapfile-kernel && sudo swapon /swapfile-kernel
+          free -h
+          df -h
+
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache flex \
+            gcc-aarch64-linux-gnu git git-lfs gnupg gperf imagemagick \
+            libelf-dev libsdl1.2-dev libssl-dev libxml2 libxml2-dev libxml2-utils \
+            lz4 libbz2-dev zlib1g-dev rsync schedtool squashfs-tools xsltproc \
+            zip unzip python3 python3-pip cpio kmod dwarves
+
+      - name: Fetch AOSP clang (r450784e, fallback r547379)
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 clang-prebuilt
+          cd clang-prebuilt
+          if git sparse-checkout set "clang-${CLANG_VERSION}" 2>/dev/null && [ -x "clang-${CLANG_VERSION}/bin/clang" ]; then
+            echo "用 clang-${CLANG_VERSION}"
+          else
+            echo "AOSP HEAD 没有 clang-${CLANG_VERSION}，改用 clang-r547379（clang 20.0.0）"
+            git sparse-checkout set "clang-r547379"
+            ls "clang-r547379/bin/clang" || { echo "FAIL: 找不到 clang-r547379/bin/clang"; exit 1; }
+            echo "CLANG_VERSION=r547379" >> "$GITHUB_ENV"
+          fi
+          CLANG_DIR=$(ls -d clang-r*/bin | head -1)
+          echo "CLANG_BIN=$GITHUB_WORKSPACE/clang-prebuilt/$CLANG_DIR" >> "$GITHUB_ENV"
+          "$GITHUB_WORKSPACE/clang-prebuilt/$CLANG_DIR/clang" --version | head -1
+
+      - name: Build K2-209 only
+        run: |
+          bash build.sh
+        env:
+          JOBS: "2"
+
+      - name: Verify artifacts exist
+        run: |
+          ls -lh work/
+          test -f "work/SM918B-SUSFS-K2-5.15.209-android13.zip"
+          test -f "work/SHA256SUMS-209"
+          unzip -l "work/SM918B-SUSFS-K2-5.15.209-android13.zip" | grep -E 'anykernel.sh|Image|META-INF'
+          (cd work && sha256sum -c "SHA256SUMS-209")
+
+      - name: Upload kernel zips
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SM918B-SUSFS-kernels-K2-5.15.209
+          path: |
+            work/SM918B-SUSFS-K2-5.15.209-android13.zip
+            work/Image-k2-209
+          if-no-files-found: error
+
+      - name: Upload configs and logs
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SM918B-SUSFS-configs-logs-K2-5.15.209
+          path: |
+            work/config-k2-209.txt
+            work/build-k2-209.log
+            work/SHA256SUMS-209
+            work/susfs_version.txt
+            work/susfs_patch_files.txt
+            work/susfs_kconfig-209.txt
+            work/susfs_apply_stat-209.txt
+            work/kernel_commit-209.txt
+            work/sukisu_commit.txt
+            work/clang_version.txt
+            work/Module.symvers-k2-209
+            work/System.map-k2-209
+          if-no-files-found: warn
+
   # qlenlen-227（方案 B'，见 work/BUILD_QLENLEN_227_2026-12-07.md）：
   # 不在 189/209 的 matrix 里，独立 job。CI 只拉 qlenlen 基线 e464dfa（5.15.197），
   # 再打两张大补丁 patches/qlenlen-227-lts.patch.xz 和 patches/qlenlen-227-integration.patch.xz，
   # 不要把 1.6 GB 的树整个推上来。189/209 的 build job 一字没动。
   build-qlenlen:
+    if: ${{ inputs.scope != 'k2' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 240
     env:
