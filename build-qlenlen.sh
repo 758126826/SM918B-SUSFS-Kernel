@@ -65,6 +65,8 @@ SNDUSB_FIX_PATCH="$ROOT/patches/fix-qlenlen-snd-usb-clock-ref.patch"
 # SHA-256：fix-qlenlen-snd-usb-clock-ref.patch a9c1da4e35f1b0dc823f694ba9d6923b06660a3ef763bb7a11f7114e2b5b19b1
 SNDUSBDECL_FIX_PATCH="$ROOT/patches/fix-qlenlen-snd-usb-clock-ref-decl.patch"
 # SHA-256：fix-qlenlen-snd-usb-clock-ref-decl.patch 958f3a10c61b0d61ed39dcfab1aae93b1b522646cbecee9077549fc7c5d3a817
+SNDUSBUNUSED_FIX_PATCH="$ROOT/patches/fix-qlenlen-snd-usb-init-sample-rate-unused.patch"
+# SHA-256：fix-qlenlen-snd-usb-init-sample-rate-unused.patch af6cb6b02b80b47ddda1685e3b6eb060178fb15c22f71a1db733604ffea6dc1c
 # SHA-256（2026-12-07 生成时核对过）：
 #   qlenlen-227-lts.patch.xz         6a4f2176e73301c892696c7f07e67b1c0f0029a922a02544b0194006987af6c4
 #   qlenlen-227-integration.patch.xz ab838f0ffe7ce05eb4007e4d0f1ab88b6347219076ef919bcfb8da6ce6c33095
@@ -132,6 +134,8 @@ sha256sum "$SCTP_FIX_PATCH" | grep -q "^355b8b1513df088d385a8c30847a2d175f983898
 sha256sum "$SNDUSB_FIX_PATCH" | grep -q "^a9c1da4e35f1b0dc823f694ba9d6923b06660a3ef763bb7a11f7114e2b5b19b1" || { echo "FAIL: snd-usb clock-ref 修复补丁 SHA-256 不对"; exit 1; }
 [ -f "$SNDUSBDECL_FIX_PATCH" ] || { echo "FAIL: 找不到 $SNDUSBDECL_FIX_PATCH"; exit 1; }
 sha256sum "$SNDUSBDECL_FIX_PATCH" | grep -q "^958f3a10c61b0d61ed39dcfab1aae93b1b522646cbecee9077549fc7c5d3a817" || { echo "FAIL: snd-usb clock-ref 前置声明补丁 SHA-256 不对"; exit 1; }
+[ -f "$SNDUSBUNUSED_FIX_PATCH" ] || { echo "FAIL: 找不到 $SNDUSBUNUSED_FIX_PATCH"; exit 1; }
+sha256sum "$SNDUSBUNUSED_FIX_PATCH" | grep -q "^af6cb6b02b80b47ddda1685e3b6eb060178fb15c22f71a1db733604ffea6dc1c" || { echo "FAIL: snd-usb init_sample_rate 删除补丁 SHA-256 不对"; exit 1; }
 
 # ---------- 1. 拉基线 197 ----------
 if [ ! -d "$SRC_DIR" ]; then
@@ -291,6 +295,12 @@ git apply --check -v "$SNDUSBDECL_FIX_PATCH" || { echo "FAIL: snd-usb clock-ref 
 git apply -v "$SNDUSBDECL_FIX_PATCH"
 grep -q "struct snd_usb_endpoint \*ep);" sound/usb/endpoint.c || { echo "FAIL: endpoint.c 里 update_clock_ref_rate 前置声明没加上"; exit 1; }
 echo "snd-usb clock-ref 前置声明补丁已打上"
+echo "== 打 snd-usb init_sample_rate 删除补丁（Run #24：init_sample_rate 没人调用，-Werror 报 unused-function；qlenlen 树没有上游的 snd_usb_endpoint_prepare，它是唯一的调用者，端点配置走三星自己的 configure，set_params 已调 update_clock_ref_rate，所以这是合并带来的死代码，删掉） =="
+git apply --check -v "$SNDUSBUNUSED_FIX_PATCH" || { echo "FAIL: snd-usb init_sample_rate 删除补丁打不上，停止"; exit 1; }
+git apply -v "$SNDUSBUNUSED_FIX_PATCH"
+grep -q "[^_]init_sample_rate" sound/usb/endpoint.c && { echo "FAIL: endpoint.c 里 init_sample_rate 还在"; exit 1; }
+grep -q "snd_usb_init_sample_rate" sound/usb/endpoint.c || { echo "FAIL: endpoint.c 里 snd_usb_init_sample_rate 调用丢了"; exit 1; }
+echo "snd-usb init_sample_rate 删除补丁已打上"
 # change_curseg：qlenlen 树声明和调用都是 3 参数，不用打 209 修复补丁；核对一致即可
 grep -q "change_curseg" fs/f2fs/segment.c && echo "change_curseg 在，声明/调用一致性由编译验证"
 REJ=$(find . -name '*.rej' -o -name '*.orig' | wc -l)
