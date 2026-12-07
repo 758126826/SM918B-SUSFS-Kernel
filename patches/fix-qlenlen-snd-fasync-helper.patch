@@ -1,0 +1,26 @@
+diff --git a/sound/core/control.c b/sound/core/control.c
+index a4078b151..cd3d404a3 100644
+--- a/sound/core/control.c
++++ b/sound/core/control.c
+@@ -2120,7 +2120,7 @@ static int snd_ctl_fasync(int fd, struct file * file, int on)
+ 	struct snd_ctl_file *ctl;
+ 
+ 	ctl = file->private_data;
+-	return fasync_helper(fd, file, on, &ctl->fasync);
++	return snd_fasync_helper(fd, file, on, &ctl->fasync);
+ }
+ 
+ /* return the preferred subdevice number if already assigned;
+diff --git a/sound/core/pcm_native.c b/sound/core/pcm_native.c
+index e44f38bcb..f81dec8c4 100644
+--- a/sound/core/pcm_native.c
++++ b/sound/core/pcm_native.c
+@@ -3969,7 +3969,7 @@ static int snd_pcm_fasync(int fd, struct file * file, int on)
+ 	if (PCM_RUNTIME_CHECK(substream))
+ 		return -ENXIO;
+ 	runtime = substream->runtime;
+-	return fasync_helper(fd, file, on, &runtime->fasync);
++	return snd_fasync_helper(fd, file, on, &runtime->fasync);
+ }
+ 
+ /*
