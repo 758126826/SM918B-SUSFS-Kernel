@@ -34,6 +34,16 @@ IS_SLOT_DEVICE=1
 RAMDISK_COMPRESSION=auto
 PATCH_VBMETA_FLAG=auto
 
+## boot installation — 关键：下面这两行是真正刷内核的动作，缺了它们 AK3 只会打印 Done! 但什么都不写。
+## dump_boot：把手机当前 boot 镜像拷出来、解开（保留原厂 ramdisk/DTB，只换内核）。
+## write_boot：把新内核打包进 boot 镜像、写回 boot 分区。K1 不改 ramdisk，所以两行连着写。
+## 2026-12-07 教训：之前这文件里没有这两行，Young 用 KernelFlasher 刷 209 显示 Done! 但重启还是旧内核；
+## AK3 日志里没有任何 dump/unpack/repack/write 的输出，就是因为这两行缺失。pack.sh 已加校验，缺了就停。
+dump_boot;
+
+write_boot;
+## end boot installation
+
 ## K3：安装开机 uname 固化脚本（M7）
 ## K3 的 zip 里带 service.d/susfs_uname_fixed.sh；刷机时把它装到 /data/adb/service.d/ 并设 0755。
 ## 只在 K3 包里有这个文件时才装；K1/K2 没有，跳过。装不上要写日志，不静默跳过。
