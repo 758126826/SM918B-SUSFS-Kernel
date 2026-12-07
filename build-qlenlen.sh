@@ -63,6 +63,8 @@ SCTP_FIX_PATCH="$ROOT/patches/fix-qlenlen-sctp-init-member.patch"
 # SHA-256：fix-qlenlen-sctp-init-member.patch 355b8b1513df088d385a8c30847a2d175f983898ea01535a2dee6ba850510885
 SNDUSB_FIX_PATCH="$ROOT/patches/fix-qlenlen-snd-usb-clock-ref.patch"
 # SHA-256：fix-qlenlen-snd-usb-clock-ref.patch a9c1da4e35f1b0dc823f694ba9d6923b06660a3ef763bb7a11f7114e2b5b19b1
+SNDUSBDECL_FIX_PATCH="$ROOT/patches/fix-qlenlen-snd-usb-clock-ref-decl.patch"
+# SHA-256：fix-qlenlen-snd-usb-clock-ref-decl.patch 958f3a10c61b0d61ed39dcfab1aae93b1b522646cbecee9077549fc7c5d3a817
 # SHA-256（2026-12-07 生成时核对过）：
 #   qlenlen-227-lts.patch.xz         6a4f2176e73301c892696c7f07e67b1c0f0029a922a02544b0194006987af6c4
 #   qlenlen-227-integration.patch.xz ab838f0ffe7ce05eb4007e4d0f1ab88b6347219076ef919bcfb8da6ce6c33095
@@ -128,6 +130,8 @@ sha256sum "$IP6TUNNEL_FIX_PATCH" | grep -q "^5196b4bb70172e72ef7cf201abb1f8c62d0
 sha256sum "$SCTP_FIX_PATCH" | grep -q "^355b8b1513df088d385a8c30847a2d175f983898ea01535a2dee6ba850510885" || { echo "FAIL: sctp 修复补丁 SHA-256 不对"; exit 1; }
 [ -f "$SNDUSB_FIX_PATCH" ] || { echo "FAIL: 找不到 $SNDUSB_FIX_PATCH"; exit 1; }
 sha256sum "$SNDUSB_FIX_PATCH" | grep -q "^a9c1da4e35f1b0dc823f694ba9d6923b06660a3ef763bb7a11f7114e2b5b19b1" || { echo "FAIL: snd-usb clock-ref 修复补丁 SHA-256 不对"; exit 1; }
+[ -f "$SNDUSBDECL_FIX_PATCH" ] || { echo "FAIL: 找不到 $SNDUSBDECL_FIX_PATCH"; exit 1; }
+sha256sum "$SNDUSBDECL_FIX_PATCH" | grep -q "^958f3a10c61b0d61ed39dcfab1aae93b1b522646cbecee9077549fc7c5d3a817" || { echo "FAIL: snd-usb clock-ref 前置声明补丁 SHA-256 不对"; exit 1; }
 
 # ---------- 1. 拉基线 197 ----------
 if [ ! -d "$SRC_DIR" ]; then
@@ -282,6 +286,11 @@ grep -q "QUIRK_FLAG_FIXED_RATE" sound/usb/usbaudio.h || { echo "FAIL: usbaudio.h
 grep -q "update_clock_ref_rate" sound/usb/endpoint.c || { echo "FAIL: endpoint.c 里 update_clock_ref_rate 没加上"; exit 1; }
 grep -q "snd_usb_pcm_has_fixed_rate" sound/usb/pcm.c || { echo "FAIL: pcm.c 里 snd_usb_pcm_has_fixed_rate 没加上"; exit 1; }
 echo "snd-usb clock-ref 修复补丁已打上"
+echo "== 打 snd-usb clock-ref 前置声明补丁（Run #23：P7 把定义插在 init_sample_rate 之后，但 qlenlen 树里 set_params 在 init_sample_rate 前面，导致 1411/1428 两处调用跑到定义前面；补一行前置声明） =="
+git apply --check -v "$SNDUSBDECL_FIX_PATCH" || { echo "FAIL: snd-usb clock-ref 前置声明补丁打不上，停止"; exit 1; }
+git apply -v "$SNDUSBDECL_FIX_PATCH"
+grep -q "struct snd_usb_endpoint \*ep);" sound/usb/endpoint.c || { echo "FAIL: endpoint.c 里 update_clock_ref_rate 前置声明没加上"; exit 1; }
+echo "snd-usb clock-ref 前置声明补丁已打上"
 # change_curseg：qlenlen 树声明和调用都是 3 参数，不用打 209 修复补丁；核对一致即可
 grep -q "change_curseg" fs/f2fs/segment.c && echo "change_curseg 在，声明/调用一致性由编译验证"
 REJ=$(find . -name '*.rej' -o -name '*.orig' | wc -l)
