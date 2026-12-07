@@ -10,6 +10,11 @@ OUT=${2:?need out.zip}
 file "$IMG" | grep -qi "ARM aarch64\|Linux kernel ARM64" || { echo "FAIL: $IMG 不是 ARM64 内核镜像：$(file "$IMG")"; exit 1; }
 [ -s "$IMG" ] || { echo "FAIL: $IMG 是空文件"; exit 1; }
 
+# M8-0：anykernel.sh 必须真正刷内核——必须调 dump_boot 和 write_boot。
+# 2026-12-07 教训：缺了这两行，AK3 只打印 Done! 但不写 boot 分区，刷完重启还是旧内核；四项校验只验文件存在，查不出这个问题。
+grep -q "dump_boot" anykernel.sh || { echo "FAIL: anykernel.sh 里没有 dump_boot，刷机不会写 boot 分区"; exit 1; }
+grep -q "write_boot" anykernel.sh || { echo "FAIL: anykernel.sh 里没有 write_boot，刷机不会写 boot 分区"; exit 1; }
+
 rm -rf build_pkg && mkdir -p build_pkg
 cp -a anykernel3/. build_pkg/
 cp "$IMG" build_pkg/Image
