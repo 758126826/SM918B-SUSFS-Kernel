@@ -456,7 +456,11 @@ patch_kp() {
   fi
   [ -x "$tc_dir/bin/aarch64-none-elf-gcc" ] || { echo "FAIL: 找不到 $tc_dir/bin/aarch64-none-elf-gcc，停止"; exit 1; }
   # 注意：裸机工具链默认不开栈保护，不用再传 -fno-stack-protector；CFLAGS 只传 -O2。
-  (cd "$kpdir/kernel" && make TARGET_COMPILE="$tc_dir/bin/aarch64-none-elf-" CFLAGS="-O2" -j"$JOBS") || { echo "FAIL: kpimg-linux 编译失败，停止"; exit 1; }
+  # 2026-12-07 Run #42 失败原因：裸机工具链编 symbol.c 时，GCC -O2 把 local_strlen
+  # 的循环认成 strlen 模式，生成了对 libc strlen 的调用，但 kpimg 是裸机程序不链接 libc，
+  # 链接报 undefined reference to `strlen`。修法：CFLAGS 加 -ffreestanding（告诉 GCC
+  # 这是无 libc 的独立环境，别把循环优化成 libc 调用）。
+  (cd "$kpdir/kernel" && make TARGET_COMPILE="$tc_dir/bin/aarch64-none-elf-" CFLAGS="-O2 -ffreestanding" -j"$JOBS") || { echo "FAIL: kpimg-linux 编译失败，停止"; exit 1; }
   [ -f "$kpdir/kernel/kpimg" ] || { echo "FAIL: 编完找不到 $kpdir/kernel/kpimg，停止"; exit 1; }
   cp "$kpdir/kernel/kpimg" "$WORKDIR/kpimg-linux"
   "$WORKDIR/kptools-linux" -v -k "$WORKDIR/kpimg-linux" || { echo "FAIL: kptools 读 kpimg 版本失败，停止"; exit 1; }
