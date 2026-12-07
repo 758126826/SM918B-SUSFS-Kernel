@@ -72,7 +72,7 @@ jobs:
         run: |
           bash build.sh
         env:
-          JOBS: "4"
+          JOBS: "2"
 
       - name: Verify artifacts exist
         run: |
@@ -162,7 +162,7 @@ jobs:
         run: |
           bash build-qlenlen.sh
         env:
-          JOBS: "4"
+          JOBS: "2"
 
       - name: Verify artifacts exist
         run: |
