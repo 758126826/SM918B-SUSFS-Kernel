@@ -37,6 +37,8 @@ SYSFS_FIX_PATCH="$ROOT/patches/fix-qlenlen-f2fs-sysfs.patch"
 # SHA-256：fix-qlenlen-f2fs-sysfs.patch 34223fbd13abcab3f2aee9e1bebe0f9c867ee8172346bccabdd8944805f05064
 ITS_FIX_PATCH="$ROOT/patches/fix-qlenlen-irq-gic-v3-its-l2addr.patch"
 # SHA-256：fix-qlenlen-irq-gic-v3-its-l2addr.patch 161474b16db828ce997b8c349c5eb32ff63a8f912a1dc13dec0f0d187be4a54f
+UFFD_FIX_PATCH="$ROOT/patches/fix-qlenlen-userfaultfd-any-mode-removed.patch"
+# SHA-256：fix-qlenlen-userfaultfd-any-mode-removed.patch 95ad78054f4fe33b778c0a8d52cdc06f8285b0b67d38a2b857f9cbc955b81146
 # SHA-256（2026-12-07 生成时核对过）：
 #   qlenlen-227-lts.patch.xz         6a4f2176e73301c892696c7f07e67b1c0f0029a922a02544b0194006987af6c4
 #   qlenlen-227-integration.patch.xz ab838f0ffe7ce05eb4007e4d0f1ab88b6347219076ef919bcfb8da6ce6c33095
@@ -76,6 +78,8 @@ sha256sum "$BLKCG_FIX_PATCH" | grep -q "^8b5e67f9609329c5b34a25fd82b92c782eb89bc
 sha256sum "$SYSFS_FIX_PATCH" | grep -q "^34223fbd13abcab3f2aee9e1bebe0f9c867ee8172346bccabdd8944805f05064" || { echo "FAIL: f2fs sysfs 修复补丁 SHA-256 不对"; exit 1; }
 [ -f "$ITS_FIX_PATCH" ] || { echo "FAIL: 找不到 $ITS_FIX_PATCH"; exit 1; }
 sha256sum "$ITS_FIX_PATCH" | grep -q "^161474b16db828ce997b8c349c5eb32ff63a8f912a1dc13dec0f0d187be4a54f" || { echo "FAIL: irq-gic-v3-its 修复补丁 SHA-256 不对"; exit 1; }
+[ -f "$UFFD_FIX_PATCH" ] || { echo "FAIL: 找不到 $UFFD_FIX_PATCH"; exit 1; }
+sha256sum "$UFFD_FIX_PATCH" | grep -q "^95ad78054f4fe33b778c0a8d52cdc06f8285b0b67d38a2b857f9cbc955b81146" || { echo "FAIL: userfaultfd 修复补丁 SHA-256 不对"; exit 1; }
 
 # ---------- 1. 拉基线 197 ----------
 if [ ! -d "$SRC_DIR" ]; then
@@ -149,6 +153,11 @@ git apply --check -v "$ITS_FIX_PATCH" || { echo "FAIL: irq-gic-v3-its 修复补�
 git apply -v "$ITS_FIX_PATCH"
 grep -q "void \*l2addr;" drivers/irqchip/irq-gic-v3-its.c || { echo "FAIL: irq-gic-v3-its.c 里 l2addr 声明没加上"; exit 1; }
 echo "irq-gic-v3-its 修复补丁已打上"
+echo "== 打 userfaultfd 修复补丁（Run #17：any_mode_removed 声明在合并时丢了） =="
+git apply --check -v "$UFFD_FIX_PATCH" || { echo "FAIL: userfaultfd 修复补丁打不上，停止"; exit 1; }
+git apply -v "$UFFD_FIX_PATCH"
+grep -q "const bool any_mode_removed" fs/userfaultfd.c || { echo "FAIL: userfaultfd.c 里 any_mode_removed 声明没加上"; exit 1; }
+echo "userfaultfd 修复补丁已打上"
 # change_curseg：qlenlen 树声明和调用都是 3 参数，不用打 209 修复补丁；核对一致即可
 grep -q "change_curseg" fs/f2fs/segment.c && echo "change_curseg 在，声明/调用一致性由编译验证"
 REJ=$(find . -name '*.rej' -o -name '*.orig' | wc -l)
