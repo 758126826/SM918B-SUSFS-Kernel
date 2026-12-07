@@ -34,11 +34,13 @@ IS_SLOT_DEVICE=1
 RAMDISK_COMPRESSION=auto
 PATCH_VBMETA_FLAG=auto
 
-## boot installation — 关键：下面这两行是真正刷内核的动作，缺了它们 AK3 只会打印 Done! 但什么都不写。
+## boot installation — 关键：下面这三行是真正刷内核的动作，缺了任何一行，AK3 都只打印 Done! 但什么都不写。
+## . tools/ak3-core.sh：先导入 AK3 核心函数库（DO NOT REMOVE）。dump_boot/write_boot/ui_print 等函数都定义在这里；
+## 不先 source 它，dump_boot/write_boot 就报 "not found"（2026-12-07 15:25 的日志就是这个错，第一次修只加了调用、漏了这一行）。
 ## dump_boot：把手机当前 boot 镜像拷出来、解开（保留原厂 ramdisk/DTB，只换内核）。
 ## write_boot：把新内核打包进 boot 镜像、写回 boot 分区。K1 不改 ramdisk，所以两行连着写。
-## 2026-12-07 教训：之前这文件里没有这两行，Young 用 KernelFlasher 刷 209 显示 Done! 但重启还是旧内核；
-## AK3 日志里没有任何 dump/unpack/repack/write 的输出，就是因为这两行缺失。pack.sh 已加校验，缺了就停。
+. tools/ak3-core.sh;
+
 dump_boot;
 
 write_boot;
