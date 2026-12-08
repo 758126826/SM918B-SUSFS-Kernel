@@ -586,18 +586,20 @@ MODULE_PARM_DESC(fsync_enabled, "If false, fsync calls return 0 without writing 
 """
 open(p, "w").write(s.replace(anchor, inject, 1))
 # 3) do_fsync() 开头：关了就直接返回 0。
-# 注意：内核用 -Wdeclaration-after-statement，声明必须在语句之前。
-# 先声明 struct fd f，再检查开关，再赋值。
-anchor2 = "static int do_fsync(unsigned int fd, int datasync)\n{\n\tstruct fd f = fdget(fd);"
+# 注意：内核用 -Wdeclaration-after-statement，所有声明必须在语句之前。
+# do_fsync 有两个声明（struct fd f 和 int ret），都要移到 if 检查之前。
+anchor2 = "static int do_fsync(unsigned int fd, int datasync)\n{\n\tstruct fd f = fdget(fd);\n\tint ret = -EBADF;"
 assert anchor2 in s, "do_fsync anchor not found"
-inject2 = "static int do_fsync(unsigned int fd, int datasync)\n{\n\tstruct fd f;\n\n\tif (!fsync_enabled)\n\t\treturn 0;\n\tf = fdget(fd);"
+inject2 = "static int do_fsync(unsigned int fd, int datasync)\n{\n\tstruct fd f;\n\tint ret = -EBADF;\n\n\tif (!fsync_enabled)\n\t\treturn 0;\n\tf = fdget(fd);"
 s = open(p).read()
 open(p, "w").write(s.replace(anchor2, inject2, 1))
 # 4) syncfs syscall 开头：关了就直接返回 0。
+# syncfs 有三个声明（struct fd f、struct super_block *sb、int ret, ret2），
+# 都要移到 if 检查之前。
 s = open(p).read()
-anchor3 = "SYSCALL_DEFINE1(syncfs, int, fd)\n{\n\tstruct fd f = fdget(fd);"
+anchor3 = "SYSCALL_DEFINE1(syncfs, int, fd)\n{\n\tstruct fd f = fdget(fd);\n\tstruct super_block *sb;\n\tint ret, ret2;"
 assert anchor3 in s, "syncfs anchor not found"
-inject3 = "SYSCALL_DEFINE1(syncfs, int, fd)\n{\n\tstruct fd f;\n\n\tif (!fsync_enabled)\n\t\treturn 0;\n\tf = fdget(fd);"
+inject3 = "SYSCALL_DEFINE1(syncfs, int, fd)\n{\n\tstruct fd f;\n\tstruct super_block *sb;\n\tint ret, ret2;\n\n\tif (!fsync_enabled)\n\t\treturn 0;\n\tf = fdget(fd);"
 open(p, "w").write(s.replace(anchor3, inject3, 1))
 # 5) sync_file_range() 开头：关了就直接返回 0。
 # 注意：声明（int ret; struct address_space *mapping; loff_t endbyte; umode_t i_mode;）
