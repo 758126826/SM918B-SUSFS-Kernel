@@ -414,9 +414,10 @@ apply_tuning_k2es_knox() {
   done
   # Young 明确：不关 AUDIT（CONFIG_AUDITSYSCALL 保持 y，省电微乎其微，丢 SELinux 日志不值）。
   # 2026-12-08 之前版本这里关过 AUDIT，已按最终方案删掉；守卫里也要求 AUDITSYSCALL=y。
-  # TEO 空闲调度器（第 11 项，2026-12-08 Young 确认加）：把默认的 menu 换成 teo，
-  # 只改配置、不改代码。TEO 已编进内核（CONFIG_CPU_IDLE_GOV_TEO=y），关掉 MENU 即默认用 TEO。
-  ./scripts/config --file "$CFG" --disable CPU_IDLE_GOV_MENU || { echo "FAIL: 关不了 CONFIG_CPU_IDLE_GOV_MENU"; exit 1; }
+  # TEO 空闲调度器已删（2026-12-08 晚）：K2ES-Knox 第一版关掉 MENU 只留 TEO，结果手机
+  # 三星 logo 后闪一下重启（无限重启），NoBoeffla 测试包排除 Boeffla 后仍重启，
+  # 排除法锁定 TEO 为最大嫌疑。修复版恢复 MENU 为默认（TEO 仍编进内核但不用），
+  # 其余 9 项（三星三项、MMC、Boeffla、Fsync）全部保留。
   # 驱动级省电工作队列（第 8 项）：只改 drivers/mmc/core/core.c 第 73 行一处，
   # system_freezable_wq → system_freezable_power_efficient_wq（mmc detect/rescan 周期性 work）。
   # 其他 21 个文件不动（Young 逐个查过：要么已用省电队列、要么无 workqueue、要么换了也没用）。
@@ -424,7 +425,7 @@ apply_tuning_k2es_knox() {
   # Boeffla 唤醒锁屏蔽（第 9 项，保守版）+ Fsync 开关（第 10 项，默认开），见下面两个 helper。
   apply_boeffla_wl_blocker
   apply_fsync_switch
-  echo "K2ES-Knox：K2ES 全部内容 + 已关 SEC_MM、SAMSUNG_BINDER_MONITOR、SAMSUNG_FREECESS（去三星安全版）+ TEO + mmc 省电队列 + Boeffla（保守名单）+ Fsync 开关（默认开）；AUDIT 保持开"
+  echo "K2ES-Knox：K2ES 全部内容 + 已关 SEC_MM、SAMSUNG_BINDER_MONITOR、SAMSUNG_FREECESS（去三星安全版）+ mmc 省电队列 + Boeffla（保守名单）+ Fsync 开关（默认开）；MENU 恢复默认（TEO 已删，2026-12-08 晚无限重启修复）；AUDIT 保持开"
 }
 # mmc 省电队列（第 8 项）：只改 drivers/mmc/core/core.c 里 mmc_schedule_delayed_work 一处。
 apply_mmc_pwq() {
@@ -490,6 +491,10 @@ bool boeffla_wl_blocker_should_block(const char *name)
 		return false;
 
 	namelen = strlen(name);
+	/* 空名字直接返回：否则 namelen=0 时 p += 0 不前进，strstr 每次返回同一位置，死循环（2026-12-08 晚修）。 */
+	if (namelen == 0)
+		return false;
+
 	p = wl_blocker_list;
 	while ((p = strstr(p, name)) != NULL) {
 		if ((p == wl_blocker_list || p[-1] == ';') &&
@@ -627,12 +632,11 @@ apply_tuning_k2esp_knox() {
     ./scripts/config --file "$CFG" --disable "$k" || { echo "FAIL: 关不了 CONFIG_$k"; exit 1; }
   done
   # Young 明确：不关 AUDIT（CONFIG_AUDITSYSCALL 保持 y）。2026-12-08 之前版本这里关过 AUDIT，已删掉。
-  # TEO 空闲调度器（第 11 项）：关 MENU，默认用 TEO（已编进内核）。
-  ./scripts/config --file "$CFG" --disable CPU_IDLE_GOV_MENU || { echo "FAIL: 关不了 CONFIG_CPU_IDLE_GOV_MENU"; exit 1; }
+  # TEO 已删（2026-12-08 晚）：与 k2es-knox 相同原因，MENU 恢复默认，TEO 不用。
   apply_mmc_pwq
   apply_boeffla_wl_blocker
   apply_fsync_switch
-  echo "K2ESP-Knox：K2ESP 全部内容 + 已关 SEC_MM、SAMSUNG_BINDER_MONITOR、SAMSUNG_FREECESS（去三星安全版）+ TEO + mmc 省电队列 + Boeffla（保守名单）+ Fsync 开关（默认开）；AUDIT 保持开；KP 在编完后打（见 patch_kp）"
+  echo "K2ESP-Knox：K2ESP 全部内容 + 已关 SEC_MM、SAMSUNG_BINDER_MONITOR、SAMSUNG_FREECESS（去三星安全版）+ mmc 省电队列 + Boeffla（保守名单）+ Fsync 开关（默认开）；MENU 恢复默认（TEO 已删，2026-12-08 晚无限重启修复）；AUDIT 保持开；KP 在编完后打（见 patch_kp）"
 }
 apply_tuning_k2p() {
   # K2P（内核补丁版，2026-12-07）：K2D + KernelPatch，只开 KPM，不做其他改动。
@@ -946,10 +950,10 @@ guard_k2es_knox_config() {
   grep -q "^# CONFIG_SAMSUNG_BINDER_MONITOR is not set" "$new" || { echo "FAIL: K2ES-Knox 里 CONFIG_SAMSUNG_BINDER_MONITOR 没关掉"; exit 1; }
   grep -q "^# CONFIG_SAMSUNG_FREECESS is not set" "$new" || { echo "FAIL: K2ES-Knox 里 CONFIG_SAMSUNG_FREECESS 没关掉"; exit 1; }
   grep -q "^CONFIG_AUDITSYSCALL=y" "$new" || { echo "FAIL: K2ES-Knox 里 CONFIG_AUDITSYSCALL 不是 y（Young 明确不关 AUDIT），停止"; exit 1; }
-  grep -q "^# CONFIG_CPU_IDLE_GOV_MENU is not set" "$new" || { echo "FAIL: K2ES-Knox 里 CONFIG_CPU_IDLE_GOV_MENU 没关掉（TEO 要求），停止"; exit 1; }
+  grep -q "^CONFIG_CPU_IDLE_GOV_MENU=y" "$new" || { echo "FAIL: K2ES-Knox 里 CONFIG_CPU_IDLE_GOV_MENU 不是 y（2026-12-08 晚无限重启修复：MENU 必须恢复默认），停止"; exit 1; }
   grep -q "^CONFIG_CPU_IDLE_GOV_TEO=y" "$new" || { echo "FAIL: K2ES-Knox 里没有 CONFIG_CPU_IDLE_GOV_TEO=y，停止"; exit 1; }
   grep -q "^CONFIG_BOEFFLA_WL_BLOCKER=y" "$new" || { echo "FAIL: K2ES-Knox 里没有 CONFIG_BOEFFLA_WL_BLOCKER=y，停止"; exit 1; }
-  echo "K2ES-Knox 守卫通过：除 SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 外三星配置、HZ/抢占/BTI/SELinux/PSI/限频框架/governor/清理工具都没动，SLUB/SCHED/DEBUG_KERNEL 没动，AUDIT 没动，差异只有 KPM + WQ_POWER_EFFICIENT_DEFAULT + EDAC + 上面三项 + TEO + Boeffla"
+  echo "K2ES-Knox 守卫通过：除 SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 外三星配置、HZ/抢占/BTI/SELinux/PSI/限频框架/governor/清理工具都没动，SLUB/SCHED/DEBUG_KERNEL 没动，AUDIT 没动，MENU 恢复默认，差异只有 KPM + WQ_POWER_EFFICIENT_DEFAULT + EDAC + 上面三项 + Boeffla"
 }
 # K2ESP-Knox 守卫：与 guard_k2es_knox_config 完全相同（K2ESP-Knox = K2ES-Knox + KernelPatch，
 # 而 KP 是编完后用 kptools 打进 Image 的二进制补丁，不改任何 Kconfig，所以 K2ESP-Knox 与 K2ES-Knox
@@ -981,10 +985,10 @@ guard_k2esp_knox_config() {
   grep -q "^# CONFIG_SAMSUNG_BINDER_MONITOR is not set" "$new" || { echo "FAIL: K2ESP-Knox 里 CONFIG_SAMSUNG_BINDER_MONITOR 没关掉"; exit 1; }
   grep -q "^# CONFIG_SAMSUNG_FREECESS is not set" "$new" || { echo "FAIL: K2ESP-Knox 里 CONFIG_SAMSUNG_FREECESS 没关掉"; exit 1; }
   grep -q "^CONFIG_AUDITSYSCALL=y" "$new" || { echo "FAIL: K2ESP-Knox 里 CONFIG_AUDITSYSCALL 不是 y（Young 明确不关 AUDIT），停止"; exit 1; }
-  grep -q "^# CONFIG_CPU_IDLE_GOV_MENU is not set" "$new" || { echo "FAIL: K2ESP-Knox 里 CONFIG_CPU_IDLE_GOV_MENU 没关掉（TEO 要求），停止"; exit 1; }
+  grep -q "^CONFIG_CPU_IDLE_GOV_MENU=y" "$new" || { echo "FAIL: K2ESP-Knox 里 CONFIG_CPU_IDLE_GOV_MENU 不是 y（2026-12-08 晚无限重启修复：MENU 必须恢复默认），停止"; exit 1; }
   grep -q "^CONFIG_CPU_IDLE_GOV_TEO=y" "$new" || { echo "FAIL: K2ESP-Knox 里没有 CONFIG_CPU_IDLE_GOV_TEO=y，停止"; exit 1; }
   grep -q "^CONFIG_BOEFFLA_WL_BLOCKER=y" "$new" || { echo "FAIL: K2ESP-Knox 里没有 CONFIG_BOEFFLA_WL_BLOCKER=y，停止"; exit 1; }
-  echo "K2ESP-Knox 守卫通过：除 SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 外三星配置、HZ/抢占/BTI/SELinux/PSI/限频框架/governor/清理工具都没动，SLUB/SCHED/DEBUG_KERNEL 没动，AUDIT 没动，差异只有 KPM + WQ_POWER_EFFICIENT_DEFAULT + EDAC + 上面三项 + TEO + Boeffla"
+  echo "K2ESP-Knox 守卫通过：除 SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 外三星配置、HZ/抢占/BTI/SELinux/PSI/限频框架/governor/清理工具都没动，SLUB/SCHED/DEBUG_KERNEL 没动，AUDIT 没动，MENU 恢复默认，差异只有 KPM + WQ_POWER_EFFICIENT_DEFAULT + EDAC + 上面三项 + Boeffla"
 }
 # K2P 守卫：与 guard_k2d_config 完全相同（K2P = K2D + KernelPatch，而 KP 是编完后用 kptools
 # 打进 Image 的二进制补丁，不改任何 Kconfig，所以 K2P 与 K2D 的配置差异应为零；
