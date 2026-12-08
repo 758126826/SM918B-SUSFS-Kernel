@@ -394,6 +394,240 @@ apply_tuning_k2esp() {
   apply_tuning_k2es
   echo "K2ESP：省电两项 + seqno 修复都已加上（WQ_POWER_EFFICIENT_DEFAULT=y、EDAC 已关、avd.seqno = 1）；KP 在编完后打（见 patch_kp）"
 }
+apply_tuning_k2es_knox() {
+  # K2ES-Knox（去三星安全版，2026-12-08，用户要求）：K2ES + 关掉三个三星安全相关配置。
+  # 先调 apply_tuning_k2es()（开 KPM + 开 WQ_POWER_EFFICIENT_DEFAULT + 关 EDAC + sed 加 avd.seqno = 1），
+  # 再关 SEC_MM、SAMSUNG_BINDER_MONITOR、SAMSUNG_FREECESS 三项，每项失败都 exit 1。
+  # 背景：用户坚持要删 Knox，指出 XDA 上 Edgars 的 189 内核删了 Knox/安全软件冗余组件，
+  # 要求把这个做法用到 209 上。5.15 内核里没有 CONFIG_KNOX_* 项可删（K2K 已实测），
+  # 这三项是基线里仅有的三星安全相关配置：
+  #   - SEC_MM：三星内存管理诊断模块（mm/sec_mm，三态，依赖 DMA_SHARED_BUFFER）
+  #   - SAMSUNG_BINDER_MONITOR：Binder 事务监控（drivers/staging/android）
+  #   - SAMSUNG_FREECESS：冻结进程收到信号时解冻（drivers/staging/android）
+  # 风险提示（之前把它们标“不动”就是因为这个）：关掉可能改 struct/删导出符号，
+  # 导致原厂 .ko 的 CRC 对不上、模块加载不了。必须走完整验证（特别是 CRC 0 不符）；
+  # 如果 CRC 失败，包不能发，要如实汇报。Kconfig 实测：三项均无子选项，
+  # 也没有任何其他符号 select/depends on 它们，关掉只应改这三行配置本身。
+  apply_tuning_k2es
+  for k in SEC_MM SAMSUNG_BINDER_MONITOR SAMSUNG_FREECESS; do
+    ./scripts/config --file "$CFG" --disable "$k" || { echo "FAIL: 关不了 CONFIG_$k"; exit 1; }
+  done
+  # Young 明确：不关 AUDIT（CONFIG_AUDITSYSCALL 保持 y，省电微乎其微，丢 SELinux 日志不值）。
+  # 2026-12-08 之前版本这里关过 AUDIT，已按最终方案删掉；守卫里也要求 AUDITSYSCALL=y。
+  # TEO 空闲调度器（第 11 项，2026-12-08 Young 确认加）：把默认的 menu 换成 teo，
+  # 只改配置、不改代码。TEO 已编进内核（CONFIG_CPU_IDLE_GOV_TEO=y），关掉 MENU 即默认用 TEO。
+  ./scripts/config --file "$CFG" --disable CPU_IDLE_GOV_MENU || { echo "FAIL: 关不了 CONFIG_CPU_IDLE_GOV_MENU"; exit 1; }
+  # 驱动级省电工作队列（第 8 项）：只改 drivers/mmc/core/core.c 第 73 行一处，
+  # system_freezable_wq → system_freezable_power_efficient_wq（mmc detect/rescan 周期性 work）。
+  # 其他 21 个文件不动（Young 逐个查过：要么已用省电队列、要么无 workqueue、要么换了也没用）。
+  apply_mmc_pwq
+  # Boeffla 唤醒锁屏蔽（第 9 项，保守版）+ Fsync 开关（第 10 项，默认开），见下面两个 helper。
+  apply_boeffla_wl_blocker
+  apply_fsync_switch
+  echo "K2ES-Knox：K2ES 全部内容 + 已关 SEC_MM、SAMSUNG_BINDER_MONITOR、SAMSUNG_FREECESS（去三星安全版）+ TEO + mmc 省电队列 + Boeffla（保守名单）+ Fsync 开关（默认开）；AUDIT 保持开"
+}
+# mmc 省电队列（第 8 项）：只改 drivers/mmc/core/core.c 里 mmc_schedule_delayed_work 一处。
+apply_mmc_pwq() {
+  local f="drivers/mmc/core/core.c"
+  grep -q "return queue_delayed_work(system_freezable_wq, work, delay);" "$f" || { echo "FAIL: $f 里找不到 system_freezable_wq 那一行（209 树变了？），停止"; exit 1; }
+  grep -q "system_freezable_power_efficient_wq" "$f" && { echo "FAIL: $f 里已有省电队列改动，重复打补丁，停止"; exit 1; }
+  sed -i 's/return queue_delayed_work(system_freezable_wq, work, delay);/return queue_delayed_work(system_freezable_power_efficient_wq, work, delay); \/* K2ES-Knox: mmc detect\/rescan use power-efficient wq *\//' "$f" || { echo "FAIL: mmc core.c 换省电队列失败，停止"; exit 1; }
+  grep -q "system_freezable_power_efficient_wq" "$f" || { echo "FAIL: mmc core.c 换完后找不到省电队列，停止"; exit 1; }
+  echo "mmc 省电队列：drivers/mmc/core/core.c 已换成 system_freezable_power_efficient_wq"
+}
+# Boeffla 唤醒锁屏蔽（第 9 项，保守版，clean-room 实现，按公开的 Boeffla 行为写，不照抄任何仓库文件）：
+# 新建 drivers/base/power/boeffla_wl_blocker.{c,h}，wakeup.c 里在 wakeup_source_report_event() 开头拦截，
+# Makefile + kernel/power/Kconfig 加 CONFIG_BOEFFLA_WL_BLOCKER，配置里打开。
+# 默认名单保守：只留 wlan_pno_wl、grip_wake_lock、898000.qcom,qup_uart；
+# 不屏蔽 wlan 和 qcom_rx_wakelock（屏蔽了收不到消息、WiFi 断连）。
+# 名单存在模块参数 wl_blocker_list 里，运行时可改（/sys/module/boeffla_wl_blocker/parameters/wl_blocker_list）。
+apply_boeffla_wl_blocker() {
+  local d="drivers/base/power"
+  [ -f "$d/boeffla_wl_blocker.c" ] && { echo "FAIL: $d/boeffla_wl_blocker.c 已存在，重复打补丁，停止"; exit 1; }
+  cat > "$d/boeffla_wl_blocker.h" <<'EOF_BOEFFLA_H'
+/* SPDX-License-Identifier: GPL-2.0 */
+#ifndef _BOEFFLA_WL_BLOCKER_H
+#define _BOEFFLA_WL_BLOCKER_H
+
+#ifdef CONFIG_BOEFFLA_WL_BLOCKER
+bool boeffla_wl_blocker_should_block(const char *name);
+#else
+static inline bool boeffla_wl_blocker_should_block(const char *name)
+{
+	return false;
+}
+#endif
+
+#endif /* _BOEFFLA_WL_BLOCKER_H */
+EOF_BOEFFLA_H
+  cat > "$d/boeffla_wl_blocker.c" <<'EOF_BOEFFLA_C'
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Boeffla-style Wakelock Blocker (conservative port for SM-S918B 5.15.209).
+ * Blocks wakelocks named in the blocklist from waking the CPU, so the
+ * system can stay in deep sleep longer on standby.
+ * Default list is conservative: only wlan_pno_wl, grip_wake_lock and
+ * 898000.qcom,qup_uart. It does NOT block wlan or qcom_rx_wakelock
+ * (blocking those delays notifications and breaks WiFi).
+ * The list is a module parameter and can be changed at runtime via
+ * /sys/module/boeffla_wl_blocker/parameters/wl_blocker_list
+ * (semicolon-separated names).
+ */
+#include <linux/module.h>
+#include <linux/string.h>
+#include "boeffla_wl_blocker.h"
+
+static char *wl_blocker_list = "wlan_pno_wl;grip_wake_lock;898000.qcom,qup_uart";
+module_param(wl_blocker_list, charp, 0644);
+MODULE_PARM_DESC(wl_blocker_list, "Semicolon-separated wakelock names to block");
+
+bool boeffla_wl_blocker_should_block(const char *name)
+{
+	const char *p;
+	size_t namelen;
+
+	if (!name || !wl_blocker_list || !*wl_blocker_list)
+		return false;
+
+	namelen = strlen(name);
+	p = wl_blocker_list;
+	while ((p = strstr(p, name)) != NULL) {
+		if ((p == wl_blocker_list || p[-1] == ';') &&
+		    (p[namelen] == ';' || p[namelen] == '\0'))
+			return true;
+		p += namelen;
+	}
+	return false;
+}
+EXPORT_SYMBOL_GPL(boeffla_wl_blocker_should_block);
+
+MODULE_LICENSE("GPL v2");
+MODULE_DESCRIPTION("Boeffla-style Wakelock Blocker (conservative list)");
+MODULE_AUTHOR("Boeffla (andip71), ported for SM-S918B");
+EOF_BOEFFLA_C
+  # wakeup.c：在 wakeup_source_report_event() 开头拦截（所有 __pm_stay_awake /
+  # pm_wakeup_ws_event 都走这里，是统一关口）。
+  grep -q "boeffla_wl_blocker.h" "$d/wakeup.c" && { echo "FAIL: wakeup.c 里已有 Boeffla 引用，重复打补丁，停止"; exit 1; }
+  sed -i '/#include "power.h"/a #include "boeffla_wl_blocker.h"' "$d/wakeup.c" || { echo "FAIL: wakeup.c 加 Boeffla 头文件失败，停止"; exit 1; }
+  grep -q '#include "boeffla_wl_blocker.h"' "$d/wakeup.c" || { echo "FAIL: wakeup.c 加完后找不到 Boeffla 头文件引用，停止"; exit 1; }
+  # 在 static void wakeup_source_report_event(struct wakeup_source *ws, bool hard) 的开括号后插入拦截。
+  python3 - "$d/wakeup.c" <<'EOF_BOEFFLA_PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+anchor = "static void wakeup_source_report_event(struct wakeup_source *ws, bool hard)\n{\n"
+assert anchor in s, "wakeup_source_report_event anchor not found"
+assert "boeffla_wl_blocker_should_block" not in s, "already patched"
+inject = anchor + "\t/* K2ES-Knox Boeffla: drop events from blocked wakelocks. */\n#ifdef CONFIG_BOEFFLA_WL_BLOCKER\n\tif (boeffla_wl_blocker_should_block(ws->name))\n\t\treturn;\n#endif\n"
+open(p, "w").write(s.replace(anchor, inject, 1))
+print("wakeup.c Boeffla intercept added")
+EOF_BOEFFLA_PY
+  grep -q "boeffla_wl_blocker_should_block(ws->name)" "$d/wakeup.c" || { echo "FAIL: wakeup.c 里找不到 Boeffla 拦截，停止"; exit 1; }
+  # Makefile：编进内核。
+  grep -q "boeffla_wl_blocker" "$d/Makefile" && { echo "FAIL: Makefile 里已有 Boeffla 行，重复打补丁，停止"; exit 1; }
+  printf '%s\n' 'obj-$(CONFIG_BOEFFLA_WL_BLOCKER)	+= boeffla_wl_blocker.o' >> "$d/Makefile" || { echo "FAIL: Makefile 加 Boeffla 行失败，停止"; exit 1; }
+  # Kconfig：加 CONFIG_BOEFFLA_WL_BLOCKER（放在 PM_WAKELOCKS_GC 之后）。
+  grep -q "BOEFFLA_WL_BLOCKER" kernel/power/Kconfig && { echo "FAIL: kernel/power/Kconfig 里已有 BOEFFLA_WL_BLOCKER，重复打补丁，停止"; exit 1; }
+  python3 - kernel/power/Kconfig <<'EOF_BOEFFLA_KCFG'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+anchor = "config PM_WAKELOCKS_GC\n"
+assert anchor in s, "PM_WAKELOCKS_GC anchor not found"
+# 在 PM_WAKELOCKS_GC 块结束处（下一个 config 之前）插入新项：找到该块后第一个 "\nconfig " 的位置
+i = s.index(anchor)
+j = s.index("\nconfig ", i + len(anchor))
+block = '''config BOEFFLA_WL_BLOCKER
+\tbool "Boeffla-style Wakelock Blocker"
+\tdepends on PM_SLEEP
+\tdefault n
+\thelp
+\t  Block wakelocks named in the blocklist from waking the system,
+\t  so the CPU can stay in deep sleep longer on standby.
+\t  The list is set via the wl_blocker_list module parameter.
+\t  Default list is conservative (wlan_pno_wl, grip_wake_lock,
+\t  898000.qcom,qup_uart); wlan and qcom_rx_wakelock are NOT
+\t  blocked by default because that delays notifications.
+
+'''
+open(p, "w").write(s[:j+1] + block + s[j+1:])
+print("Kconfig BOEFFLA_WL_BLOCKER added")
+EOF_BOEFFLA_KCFG
+  grep -q "config BOEFFLA_WL_BLOCKER" kernel/power/Kconfig || { echo "FAIL: Kconfig 里找不到 BOEFFLA_WL_BLOCKER，停止"; exit 1; }
+  ./scripts/config --file "$CFG" --enable BOEFFLA_WL_BLOCKER || { echo "FAIL: 开不了 CONFIG_BOEFFLA_WL_BLOCKER"; exit 1; }
+  echo "Boeffla 唤醒锁屏蔽：驱动已移植，默认名单 wlan_pno_wl;grip_wake_lock;898000.qcom,qup_uart（不含 wlan、qcom_rx_wakelock）"
+}
+# Fsync 开关（第 10 项，franciscofranco 式开关，默认开）：
+# fs/sync.c 里加 fsync_enabled 模块参数（默认 true），关掉时 fsync/fdatasync/syncfs/
+# sync_file_range 直接返回 0（写盘不用等闪存，快约 2 倍，但断电可能丢数据）。
+# 默认必须是开的（安全），想提速的用户自己关。
+apply_fsync_switch() {
+  local f="fs/sync.c"
+  grep -q "fsync_enabled" "$f" && { echo "FAIL: $f 里已有 fsync_enabled，重复打补丁，停止"; exit 1; }
+  # 1) 加 #include <linux/module.h>（module_param 需要）。
+  sed -i '/#include <linux\/linkage.h>/a #include <linux/module.h>' "$f" || { echo "FAIL: sync.c 加 module.h 失败，停止"; exit 1; }
+  # 2) 在 VALID_FLAGS 定义后加开关。
+  python3 - "$f" <<'EOF_FSYNC_PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+anchor = "#define VALID_FLAGS (SYNC_FILE_RANGE_WAIT_BEFORE|SYNC_FILE_RANGE_WRITE| \\\n\t\t\tSYNC_FILE_RANGE_WAIT_AFTER)\n"
+assert anchor in s, "VALID_FLAGS anchor not found"
+inject = anchor + """
+/* K2ES-Knox Fsync switch (default ON = safe, normal writeback).
+ * When off, fsync/fdatasync/syncfs/sync_file_range return 0 at once
+ * (writes ~2x faster, but data in memory can be lost on power loss).
+ * Toggle at runtime: /sys/module/sync/parameters/fsync_enabled (bool).
+ * fsync code itself is built-in, the parameter lives under /sys/module/kernel/parameters
+ * if the file is built-in; the value is what matters, not the path. */
+static bool fsync_enabled = true;
+module_param(fsync_enabled, bool, 0644);
+MODULE_PARM_DESC(fsync_enabled, "If false, fsync calls return 0 without writing to storage");
+"""
+open(p, "w").write(s.replace(anchor, inject, 1))
+# 3) do_fsync() 开头：关了就直接返回 0。
+anchor2 = "static int do_fsync(unsigned int fd, int datasync)\n{\n\tstruct fd f = fdget(fd);"
+assert anchor2 in s, "do_fsync anchor not found"
+inject2 = "static int do_fsync(unsigned int fd, int datasync)\n{\n\tif (!fsync_enabled)\n\t\treturn 0;\n\tstruct fd f = fdget(fd);"
+s = open(p).read()
+open(p, "w").write(s.replace(anchor2, inject2, 1))
+# 4) syncfs syscall 开头：关了就直接返回 0。
+s = open(p).read()
+anchor3 = "SYSCALL_DEFINE1(syncfs, int, fd)\n{\n\tstruct fd f = fdget(fd);"
+assert anchor3 in s, "syncfs anchor not found"
+inject3 = "SYSCALL_DEFINE1(syncfs, int, fd)\n{\n\tif (!fsync_enabled)\n\t\treturn 0;\n\tstruct fd f = fdget(fd);"
+open(p, "w").write(s.replace(anchor3, inject3, 1))
+# 5) sync_file_range() 开头：关了就直接返回 0。
+s = open(p).read()
+anchor4 = "int sync_file_range(struct file *file, loff_t offset, loff_t nbytes,\n\t\t    unsigned int flags)\n{\n\tint ret;"
+assert anchor4 in s, "sync_file_range anchor not found"
+inject4 = "int sync_file_range(struct file *file, loff_t offset, loff_t nbytes,\n\t\t    unsigned int flags)\n{\n\tint ret;\n\n\tif (!fsync_enabled)\n\t\treturn 0;"
+open(p, "w").write(s.replace(anchor4, inject4, 1))
+print("fsync switch added")
+EOF_FSYNC_PY
+  grep -q "fsync_enabled" "$f" || { echo "FAIL: sync.c 里找不到 fsync_enabled，停止"; exit 1; }
+  grep -q "static bool fsync_enabled = true;" "$f" || { echo "FAIL: fsync 开关默认值不是 true，停止"; exit 1; }
+  echo "Fsync 开关：fs/sync.c 已加 fsync_enabled（默认 true=开，安全）"
+}
+apply_tuning_k2esp_knox() {
+  # K2ESP-Knox（去三星安全三合一版，2026-12-08，用户要求）：K2ESP + 关掉三个三星安全相关配置。
+  # 先调 apply_tuning_k2esp()（开 KPM + 开 WQ_POWER_EFFICIENT_DEFAULT + 关 EDAC + sed 加 avd.seqno = 1），
+  # 再关 SEC_MM、SAMSUNG_BINDER_MONITOR、SAMSUNG_FREECESS 三项，每项失败都 exit 1。
+  # KP 是编完后用 patch_kp() 打进 Image 的二进制补丁（见 k2esp-knox 分支），不在调优里做。
+  # 其余说明与 apply_tuning_k2es_knox 相同：三项是基线里仅有的三星安全相关配置，
+  # 关掉可能改 struct/删导出符号，必须走完整验证（特别是 CRC 0 不符）；CRC 失败包不能发。
+  apply_tuning_k2esp
+  for k in SEC_MM SAMSUNG_BINDER_MONITOR SAMSUNG_FREECESS; do
+    ./scripts/config --file "$CFG" --disable "$k" || { echo "FAIL: 关不了 CONFIG_$k"; exit 1; }
+  done
+  # Young 明确：不关 AUDIT（CONFIG_AUDITSYSCALL 保持 y）。2026-12-08 之前版本这里关过 AUDIT，已删掉。
+  # TEO 空闲调度器（第 11 项）：关 MENU，默认用 TEO（已编进内核）。
+  ./scripts/config --file "$CFG" --disable CPU_IDLE_GOV_MENU || { echo "FAIL: 关不了 CONFIG_CPU_IDLE_GOV_MENU"; exit 1; }
+  apply_mmc_pwq
+  apply_boeffla_wl_blocker
+  apply_fsync_switch
+  echo "K2ESP-Knox：K2ESP 全部内容 + 已关 SEC_MM、SAMSUNG_BINDER_MONITOR、SAMSUNG_FREECESS（去三星安全版）+ TEO + mmc 省电队列 + Boeffla（保守名单）+ Fsync 开关（默认开）；AUDIT 保持开；KP 在编完后打（见 patch_kp）"
+}
 apply_tuning_k2p() {
   # K2P（内核补丁版，2026-12-07）：K2D + KernelPatch，只开 KPM，不做其他改动。
   # 调优和 K2D 完全一样（只开 KPM）；KP 是编完后用 kptools 打进 Image 的二进制补丁（见 patch_kp），
@@ -674,6 +908,78 @@ guard_k2esp_config() {
   grep -q "^# CONFIG_EDAC is not set" "$new" || { echo "FAIL: K2ESP 里 CONFIG_EDAC 没关掉"; exit 1; }
   echo "K2ESP 守卫通过：三星配置、HZ/抢占/BTI/SELinux/PSI/限频框架/governor/清理工具都没动，SLUB/SCHED/DEBUG_KERNEL 没动，差异只有 KPM + WQ_POWER_EFFICIENT_DEFAULT + EDAC"
 }
+# K2ES-Knox 守卫：与 guard_k2es_config 相同，但另外允许关掉 SEC_MM、SAMSUNG_BINDER_MONITOR、
+# SAMSUNG_FREECESS 三项（用户要求去三星安全组件）。三星前缀检查里先把这三项滤掉再比对；
+# 严格差异检查里也放行这三项的两种形态（=y 行消失、# ... is not set 行出现）。
+# 其余不变：其他三星配置 0 改动、受保护配置 0 改动、SLUB/SCHED/DEBUG_KERNEL 不动、
+# 差异只能是 KPM + WQ_POWER_EFFICIENT_DEFAULT + EDAC + 上面三项（+ 驱动换代的 KSU 符号）。
+guard_k2es_knox_config() {
+  local base="$1" new="$2"
+  echo "== K2ES-Knox 守卫：除 SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 外三星配置 0 改动，SLUB/SCHED/DEBUG_KERNEL 不动，AUDIT 不动（AUDITSYSCALL 保持 y），差异只能是 KPM + WQ_POWER_EFFICIENT_DEFAULT + EDAC + 上面三项 + CPU_IDLE_GOV_MENU/TEO（+ 驱动换代的 KSU 符号） =="
+  for p in CONFIG_SEC_ CONFIG_SAMSUNG_ CONFIG_KNOX_; do
+    if ! diff <(grep "^$p" "$base" | grep -v -e '^CONFIG_SEC_MM=' -e '^CONFIG_SAMSUNG_BINDER_MONITOR=' -e '^CONFIG_SAMSUNG_FREECESS=' | sort) <(grep "^$p" "$new" | grep -v -e '^CONFIG_SEC_MM=' -e '^CONFIG_SAMSUNG_BINDER_MONITOR=' -e '^CONFIG_SAMSUNG_FREECESS=' | sort) >/dev/null; then
+      echo "FAIL: $p 在 K1→K2ES-Knox 间变了（除 SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 外三星配置不许动），停止"; diff <(grep "^$p" "$base" | grep -v -e '^CONFIG_SEC_MM=' -e '^CONFIG_SAMSUNG_BINDER_MONITOR=' -e '^CONFIG_SAMSUNG_FREECESS=' | sort) <(grep "^$p" "$new" | grep -v -e '^CONFIG_SEC_MM=' -e '^CONFIG_SAMSUNG_BINDER_MONITOR=' -e '^CONFIG_SAMSUNG_FREECESS=' | sort) | head -20; exit 1
+    fi
+  done
+  for s in CONFIG_HZ CONFIG_PREEMPT CONFIG_PREEMPT_VOLUNTARY CONFIG_ARM64_BTI_KERNEL CONFIG_SECURITY_SELINUX CONFIG_PSI CONFIG_CPU_FREQ CONFIG_CPU_FREQ_GOV_SCHEDUTIL CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL CONFIG_KASAN CONFIG_KCSAN CONFIG_KMSAN CONFIG_UBSAN; do
+    a=$(grep "^$s=" "$base" || echo "$s=missing"); b=$(grep "^$s=" "$new" || echo "$s=missing")
+    [ "$a" = "$b" ] || { echo "FAIL: 受保护符号 $s 变了（$a → $b），停止"; exit 1; }
+  done
+  # SLUB_DEBUG/SCHED_DEBUG/DEBUG_KERNEL 必须与基线一致（K2ES-Knox 不动它们）。
+  for s in CONFIG_SLUB_DEBUG CONFIG_SCHED_DEBUG CONFIG_DEBUG_KERNEL; do
+    a=$(grep "^$s=" "$base" || grep "^# $s is not set" "$base" || echo "$s=missing"); b=$(grep "^$s=" "$new" || grep "^# $s is not set" "$new" || echo "$s=missing")
+    [ "$a" = "$b" ] || { echo "FAIL: $s 变了（$a → $b），K2ES-Knox 不许动 SLUB/SCHED/DEBUG_KERNEL，停止"; exit 1; }
+  done
+  # 严格差异检查：去掉驱动换代的 CONFIG_KSU_* 行之后，剩下的差异只能是 KPM、WQ_POWER_EFFICIENT_DEFAULT、EDAC（含 EDAC 的子选项）+ SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 三项 + CPU_IDLE_GOV_MENU/TEO。
+  extra=$(diff "$base" "$new" | grep -E '^[<>]' | grep -v 'CONFIG_KSU' | grep -v '^[<>] # CONFIG_KPM is not set' | grep -v '^[<>] CONFIG_KPM=' | grep -v '^[<>] # CONFIG_WQ_POWER_EFFICIENT_DEFAULT is not set' | grep -v '^[<>] CONFIG_WQ_POWER_EFFICIENT_DEFAULT=' | grep -v '^[<>] CONFIG_EDAC=' | grep -v '^[<>] # CONFIG_EDAC is not set' | grep -v 'CONFIG_EDAC_' | grep -v '^[<>] CONFIG_SEC_MM=' | grep -v '^[<>] # CONFIG_SEC_MM is not set' | grep -v '^[<>] CONFIG_SAMSUNG_BINDER_MONITOR=' | grep -v '^[<>] # CONFIG_SAMSUNG_BINDER_MONITOR is not set' | grep -v '^[<>] CONFIG_SAMSUNG_FREECESS=' | grep -v '^[<>] # CONFIG_SAMSUNG_FREECESS is not set' | grep -v '^[<>] CONFIG_CPU_IDLE_GOV_MENU=' | grep -v '^[<>] # CONFIG_CPU_IDLE_GOV_MENU is not set' | grep -v '^[<>] CONFIG_CPU_IDLE_GOV_TEO=' | grep -v '^[<>] # CONFIG_CPU_IDLE_GOV_TEO is not set' | grep -v '^[<>] CONFIG_BOEFFLA_WL_BLOCKER=' | grep -v '^[<>] # CONFIG_BOEFFLA_WL_BLOCKER is not set' || true)
+  [ -z "$extra" ] || { echo "FAIL: K1→K2ES-Knox 间除了 KPM/WQ_POWER_EFFICIENT_DEFAULT/EDAC/SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS/CPU_IDLE_GOV_MENU/TEO/BOEFFLA_WL_BLOCKER（和驱动换代的 KSU 符号）还有其他变化，停止"; echo "$extra" | head -20; exit 1; }
+  grep -q "^CONFIG_KPM=y" "$new" || { echo "FAIL: K2ES-Knox 里没有 CONFIG_KPM=y"; exit 1; }
+  grep -q "^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y" "$new" || { echo "FAIL: K2ES-Knox 里没有 CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y"; exit 1; }
+  grep -q "^# CONFIG_EDAC is not set" "$new" || { echo "FAIL: K2ES-Knox 里 CONFIG_EDAC 没关掉"; exit 1; }
+  grep -q "^# CONFIG_SEC_MM is not set" "$new" || { echo "FAIL: K2ES-Knox 里 CONFIG_SEC_MM 没关掉"; exit 1; }
+  grep -q "^# CONFIG_SAMSUNG_BINDER_MONITOR is not set" "$new" || { echo "FAIL: K2ES-Knox 里 CONFIG_SAMSUNG_BINDER_MONITOR 没关掉"; exit 1; }
+  grep -q "^# CONFIG_SAMSUNG_FREECESS is not set" "$new" || { echo "FAIL: K2ES-Knox 里 CONFIG_SAMSUNG_FREECESS 没关掉"; exit 1; }
+  grep -q "^CONFIG_AUDITSYSCALL=y" "$new" || { echo "FAIL: K2ES-Knox 里 CONFIG_AUDITSYSCALL 不是 y（Young 明确不关 AUDIT），停止"; exit 1; }
+  grep -q "^# CONFIG_CPU_IDLE_GOV_MENU is not set" "$new" || { echo "FAIL: K2ES-Knox 里 CONFIG_CPU_IDLE_GOV_MENU 没关掉（TEO 要求），停止"; exit 1; }
+  grep -q "^CONFIG_CPU_IDLE_GOV_TEO=y" "$new" || { echo "FAIL: K2ES-Knox 里没有 CONFIG_CPU_IDLE_GOV_TEO=y，停止"; exit 1; }
+  grep -q "^CONFIG_BOEFFLA_WL_BLOCKER=y" "$new" || { echo "FAIL: K2ES-Knox 里没有 CONFIG_BOEFFLA_WL_BLOCKER=y，停止"; exit 1; }
+  echo "K2ES-Knox 守卫通过：除 SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 外三星配置、HZ/抢占/BTI/SELinux/PSI/限频框架/governor/清理工具都没动，SLUB/SCHED/DEBUG_KERNEL 没动，AUDIT 没动，差异只有 KPM + WQ_POWER_EFFICIENT_DEFAULT + EDAC + 上面三项 + TEO + Boeffla"
+}
+# K2ESP-Knox 守卫：与 guard_k2es_knox_config 完全相同（K2ESP-Knox = K2ES-Knox + KernelPatch，
+# 而 KP 是编完后用 kptools 打进 Image 的二进制补丁，不改任何 Kconfig，所以 K2ESP-Knox 与 K2ES-Knox
+# 的配置差异应为零；其余校验与 K2ES-Knox 一致）。
+guard_k2esp_knox_config() {
+  local base="$1" new="$2"
+  echo "== K2ESP-Knox 守卫：除 SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 外三星配置 0 改动，SLUB/SCHED/DEBUG_KERNEL 不动，AUDIT 不动（AUDITSYSCALL 保持 y），差异只能是 KPM + WQ_POWER_EFFICIENT_DEFAULT + EDAC + 上面三项 + CPU_IDLE_GOV_MENU/TEO（+ 驱动换代的 KSU 符号） =="
+  for p in CONFIG_SEC_ CONFIG_SAMSUNG_ CONFIG_KNOX_; do
+    if ! diff <(grep "^$p" "$base" | grep -v -e '^CONFIG_SEC_MM=' -e '^CONFIG_SAMSUNG_BINDER_MONITOR=' -e '^CONFIG_SAMSUNG_FREECESS=' | sort) <(grep "^$p" "$new" | grep -v -e '^CONFIG_SEC_MM=' -e '^CONFIG_SAMSUNG_BINDER_MONITOR=' -e '^CONFIG_SAMSUNG_FREECESS=' | sort) >/dev/null; then
+      echo "FAIL: $p 在 K1→K2ESP-Knox 间变了（除 SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 外三星配置不许动），停止"; diff <(grep "^$p" "$base" | grep -v -e '^CONFIG_SEC_MM=' -e '^CONFIG_SAMSUNG_BINDER_MONITOR=' -e '^CONFIG_SAMSUNG_FREECESS=' | sort) <(grep "^$p" "$new" | grep -v -e '^CONFIG_SEC_MM=' -e '^CONFIG_SAMSUNG_BINDER_MONITOR=' -e '^CONFIG_SAMSUNG_FREECESS=' | sort) | head -20; exit 1
+    fi
+  done
+  for s in CONFIG_HZ CONFIG_PREEMPT CONFIG_PREEMPT_VOLUNTARY CONFIG_ARM64_BTI_KERNEL CONFIG_SECURITY_SELINUX CONFIG_PSI CONFIG_CPU_FREQ CONFIG_CPU_FREQ_GOV_SCHEDUTIL CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL CONFIG_KASAN CONFIG_KCSAN CONFIG_KMSAN CONFIG_UBSAN; do
+    a=$(grep "^$s=" "$base" || echo "$s=missing"); b=$(grep "^$s=" "$new" || echo "$s=missing")
+    [ "$a" = "$b" ] || { echo "FAIL: 受保护符号 $s 变了（$a → $b），停止"; exit 1; }
+  done
+  # SLUB_DEBUG/SCHED_DEBUG/DEBUG_KERNEL 必须与基线一致（K2ESP-Knox 不动它们）。
+  for s in CONFIG_SLUB_DEBUG CONFIG_SCHED_DEBUG CONFIG_DEBUG_KERNEL; do
+    a=$(grep "^$s=" "$base" || grep "^# $s is not set" "$base" || echo "$s=missing"); b=$(grep "^$s=" "$new" || grep "^# $s is not set" "$new" || echo "$s=missing")
+    [ "$a" = "$b" ] || { echo "FAIL: $s 变了（$a → $b），K2ESP-Knox 不许动 SLUB/SCHED/DEBUG_KERNEL，停止"; exit 1; }
+  done
+  # 严格差异检查：去掉驱动换代的 CONFIG_KSU_* 行之后，剩下的差异只能是 KPM、WQ_POWER_EFFICIENT_DEFAULT、EDAC（含 EDAC 的子选项）+ SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 三项 + CPU_IDLE_GOV_MENU/TEO。
+  extra=$(diff "$base" "$new" | grep -E '^[<>]' | grep -v 'CONFIG_KSU' | grep -v '^[<>] # CONFIG_KPM is not set' | grep -v '^[<>] CONFIG_KPM=' | grep -v '^[<>] # CONFIG_WQ_POWER_EFFICIENT_DEFAULT is not set' | grep -v '^[<>] CONFIG_WQ_POWER_EFFICIENT_DEFAULT=' | grep -v '^[<>] CONFIG_EDAC=' | grep -v '^[<>] # CONFIG_EDAC is not set' | grep -v 'CONFIG_EDAC_' | grep -v '^[<>] CONFIG_SEC_MM=' | grep -v '^[<>] # CONFIG_SEC_MM is not set' | grep -v '^[<>] CONFIG_SAMSUNG_BINDER_MONITOR=' | grep -v '^[<>] # CONFIG_SAMSUNG_BINDER_MONITOR is not set' | grep -v '^[<>] CONFIG_SAMSUNG_FREECESS=' | grep -v '^[<>] # CONFIG_SAMSUNG_FREECESS is not set' | grep -v '^[<>] CONFIG_CPU_IDLE_GOV_MENU=' | grep -v '^[<>] # CONFIG_CPU_IDLE_GOV_MENU is not set' | grep -v '^[<>] CONFIG_CPU_IDLE_GOV_TEO=' | grep -v '^[<>] # CONFIG_CPU_IDLE_GOV_TEO is not set' | grep -v '^[<>] CONFIG_BOEFFLA_WL_BLOCKER=' | grep -v '^[<>] # CONFIG_BOEFFLA_WL_BLOCKER is not set' || true)
+  [ -z "$extra" ] || { echo "FAIL: K1→K2ESP-Knox 间除了 KPM/WQ_POWER_EFFICIENT_DEFAULT/EDAC/SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS/CPU_IDLE_GOV_MENU/TEO/BOEFFLA_WL_BLOCKER（和驱动换代的 KSU 符号）还有其他变化，停止"; echo "$extra" | head -20; exit 1; }
+  grep -q "^CONFIG_KPM=y" "$new" || { echo "FAIL: K2ESP-Knox 里没有 CONFIG_KPM=y"; exit 1; }
+  grep -q "^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y" "$new" || { echo "FAIL: K2ESP-Knox 里没有 CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y"; exit 1; }
+  grep -q "^# CONFIG_EDAC is not set" "$new" || { echo "FAIL: K2ESP-Knox 里 CONFIG_EDAC 没关掉"; exit 1; }
+  grep -q "^# CONFIG_SEC_MM is not set" "$new" || { echo "FAIL: K2ESP-Knox 里 CONFIG_SEC_MM 没关掉"; exit 1; }
+  grep -q "^# CONFIG_SAMSUNG_BINDER_MONITOR is not set" "$new" || { echo "FAIL: K2ESP-Knox 里 CONFIG_SAMSUNG_BINDER_MONITOR 没关掉"; exit 1; }
+  grep -q "^# CONFIG_SAMSUNG_FREECESS is not set" "$new" || { echo "FAIL: K2ESP-Knox 里 CONFIG_SAMSUNG_FREECESS 没关掉"; exit 1; }
+  grep -q "^CONFIG_AUDITSYSCALL=y" "$new" || { echo "FAIL: K2ESP-Knox 里 CONFIG_AUDITSYSCALL 不是 y（Young 明确不关 AUDIT），停止"; exit 1; }
+  grep -q "^# CONFIG_CPU_IDLE_GOV_MENU is not set" "$new" || { echo "FAIL: K2ESP-Knox 里 CONFIG_CPU_IDLE_GOV_MENU 没关掉（TEO 要求），停止"; exit 1; }
+  grep -q "^CONFIG_CPU_IDLE_GOV_TEO=y" "$new" || { echo "FAIL: K2ESP-Knox 里没有 CONFIG_CPU_IDLE_GOV_TEO=y，停止"; exit 1; }
+  grep -q "^CONFIG_BOEFFLA_WL_BLOCKER=y" "$new" || { echo "FAIL: K2ESP-Knox 里没有 CONFIG_BOEFFLA_WL_BLOCKER=y，停止"; exit 1; }
+  echo "K2ESP-Knox 守卫通过：除 SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 外三星配置、HZ/抢占/BTI/SELinux/PSI/限频框架/governor/清理工具都没动，SLUB/SCHED/DEBUG_KERNEL 没动，AUDIT 没动，差异只有 KPM + WQ_POWER_EFFICIENT_DEFAULT + EDAC + 上面三项 + TEO + Boeffla"
+}
 # K2P 守卫：与 guard_k2d_config 完全相同（K2P = K2D + KernelPatch，而 KP 是编完后用 kptools
 # 打进 Image 的二进制补丁，不改任何 Kconfig，所以 K2P 与 K2D 的配置差异应为零；
 # 三星配置零改动、受保护配置零改动、差异只能是 CONFIG_KPM（+ 驱动换代的 KSU 符号）。
@@ -809,6 +1115,18 @@ case "${BUILD_SCOPE:-all}" in
     [ -f "$ROOT/configs/k1-209-baseline.config" ] || { echo "FAIL: 找不到 K1 基线配置 $ROOT/configs/k1-209-baseline.config"; exit 1; }
     guard_k2es_config "$ROOT/configs/k1-209-baseline.config" "$WORKDIR/config-k2es-$KERNEL_VERSION.txt"
     ;;
+  k2es-knox)
+    # K2ES-Knox：K2ES + 关掉 SEC_MM、SAMSUNG_BINDER_MONITOR、SAMSUNG_FREECESS 三项（见 apply_tuning_k2es_knox）。
+    # 用户要求去三星安全组件（XDA 上 Edgars 的 189 内核删了 Knox/安全软件冗余组件）。
+    # 风险：关掉三项可能改 struct/删导出符号，导致原厂 .ko 的 CRC 对不上；编后必须走完整验证（特别是 CRC 0 不符），
+    # CRC 失败包不能发。守卫按 K2ES-Knox 校验（差异只能是 KPM + WQ + EDAC + 上面三项）。
+    enable_susfs_base
+    set_version_string
+    apply_tuning_k2es_knox
+    build_one "k2es-knox"
+    [ -f "$ROOT/configs/k1-209-baseline.config" ] || { echo "FAIL: 找不到 K1 基线配置 $ROOT/configs/k1-209-baseline.config"; exit 1; }
+    guard_k2es_knox_config "$ROOT/configs/k1-209-baseline.config" "$WORKDIR/config-k2es-knox-$KERNEL_VERSION.txt"
+    ;;
   k2p)
     # K2P：K2D + KernelPatch（见 patch_kp）：只开 KPM（见 apply_tuning_k2p），
     # 编完后用 kptools 把 SukiSU KP main HEAD（ABI v2）的 kpimg 打进 Image，再打包。
@@ -837,6 +1155,21 @@ case "${BUILD_SCOPE:-all}" in
     [ -f "$ROOT/configs/k1-209-baseline.config" ] || { echo "FAIL: 找不到 K1 基线配置 $ROOT/configs/k1-209-baseline.config"; exit 1; }
     guard_k2esp_config "$ROOT/configs/k1-209-baseline.config" "$WORKDIR/config-k2esp-$KERNEL_VERSION.txt"
     ;;
+  k2esp-knox)
+    # K2ESP-Knox：K2ESP + 关掉 SEC_MM、SAMSUNG_BINDER_MONITOR、SAMSUNG_FREECESS 三项（见 apply_tuning_k2esp_knox），
+    # 编完后用 kptools 把 SukiSU KP main HEAD（ABI v2）的 kpimg 打进 Image，再打包。
+    # KP 是编后二进制补丁，不改配置，所以 K2ESP-Knox 配置与 K2ES-Knox 完全相同；守卫仍按 K2ESP-Knox 校验（差异只能是 KPM + WQ + EDAC + 上面三项）。
+    # 开机风险：ABI v2 SukiSU KP 在 Pixel 6 Pro 上实测 0/4 能开机（0xcbea APC Watchdog Early），
+    # 三星结果未知；用户已知情并确认编（备份已确认）。
+    # 另有关掉三项的风险：可能改 struct/删导出符号，导致原厂 .ko 的 CRC 对不上；编后必须走完整验证（特别是 CRC 0 不符），CRC 失败包不能发。
+    enable_susfs_base
+    set_version_string
+    apply_tuning_k2esp_knox
+    build_one "k2esp-knox"
+    patch_kp "k2esp-knox"
+    [ -f "$ROOT/configs/k1-209-baseline.config" ] || { echo "FAIL: 找不到 K1 基线配置 $ROOT/configs/k1-209-baseline.config"; exit 1; }
+    guard_k2esp_knox_config "$ROOT/configs/k1-209-baseline.config" "$WORKDIR/config-k2esp-knox-$KERNEL_VERSION.txt"
+    ;;
   all)
     # K1：原包 + builtin-new 驱动 + SUSFS（M5 已关 MODULE_SIG_FORCE）
     enable_susfs_base
@@ -858,7 +1191,7 @@ case "${BUILD_SCOPE:-all}" in
     guard_k2_config "$WORKDIR/config-k1-$KERNEL_VERSION.txt" "$WORKDIR/config-k3-$KERNEL_VERSION.txt"
     ;;
   *)
-    echo "FAIL: BUILD_SCOPE 只能是 k1、k2、k2d、k2k、k2e、k2s、k2es、k2p、k2esp 或 all（实际 ${BUILD_SCOPE:-all}）"; exit 1 ;;
+    echo "FAIL: BUILD_SCOPE 只能是 k1、k2、k2d、k2k、k2e、k2s、k2es、k2p、k2esp、k2es-knox、k2esp-knox 或 all（实际 ${BUILD_SCOPE:-all}）"; exit 1 ;;
 esac
 
 # ---------- 7. 打包（规格 §8，M7/M8） ----------
@@ -918,6 +1251,18 @@ elif [ "${BUILD_SCOPE:-all}" = "k2esp" ]; then
   # 不改仓库里的 anykernel.sh；K1/K2/K2D/K2K/K2E/K2S/K2ES/K2P/K3 的包仍用各自的串）。
   sed -i 's|^kernel.string=.*|kernel.string=SM-S918B 5.15.178-android13-8-31998796-abS918BXXS8EZA1 + SukiSU builtin + SUSFS + K2ESP 三合一版|' anykernel3/anykernel.sh
   grep -q "K2ESP 三合一版" anykernel3/anykernel.sh || { echo "FAIL: anykernel.sh 的 kernel.string 没改成 K2ESP 三合一版"; exit 1; }
+elif [ "${BUILD_SCOPE:-all}" = "k2es-knox" ]; then
+  TAGS="k2es-knox"
+  # K2ES-Knox 包的 kernel.string 写明 K2ES-Knox 去三星安全版（只改打包用的副本 anykernel3/anykernel.sh，
+  # 不改仓库里的 anykernel.sh；其他包仍用各自的串）。
+  sed -i 's|^kernel.string=.*|kernel.string=SM-S918B 5.15.178-android13-8-31998796-abS918BXXS8EZA1 + SukiSU builtin + SUSFS + K2ES-Knox 去三星安全版|' anykernel3/anykernel.sh
+  grep -q "K2ES-Knox 去三星安全版" anykernel3/anykernel.sh || { echo "FAIL: anykernel.sh 的 kernel.string 没改成 K2ES-Knox 去三星安全版"; exit 1; }
+elif [ "${BUILD_SCOPE:-all}" = "k2esp-knox" ]; then
+  TAGS="k2esp-knox"
+  # K2ESP-Knox 包的 kernel.string 写明 K2ESP-Knox 去三星安全版（只改打包用的副本 anykernel3/anykernel.sh，
+  # 不改仓库里的 anykernel.sh；其他包仍用各自的串）。
+  sed -i 's|^kernel.string=.*|kernel.string=SM-S918B 5.15.178-android13-8-31998796-abS918BXXS8EZA1 + SukiSU builtin + SUSFS + K2ESP-Knox 去三星安全版|' anykernel3/anykernel.sh
+  grep -q "K2ESP-Knox 去三星安全版" anykernel3/anykernel.sh || { echo "FAIL: anykernel.sh 的 kernel.string 没改成 K2ESP-Knox 去三星安全版"; exit 1; }
 else
   TAGS="k1 k2 k3"
 fi
@@ -938,6 +1283,10 @@ for tag in $TAGS; do
     OUT="SM918B-SUSFS-K2P-5.15.$KERNEL_VERSION-android13.zip"
   elif [ "$tag" = "k2esp" ]; then
     OUT="SM918B-SUSFS-K2ESP-5.15.$KERNEL_VERSION-android13.zip"
+  elif [ "$tag" = "k2es-knox" ]; then
+    OUT="SM918B-SUSFS-K2ES-Knox-5.15.$KERNEL_VERSION-android13.zip"
+  elif [ "$tag" = "k2esp-knox" ]; then
+    OUT="SM918B-SUSFS-K2ESP-Knox-5.15.$KERNEL_VERSION-android13.zip"
   else
     OUT="SM918B-SUSFS-K${tag#k}-5.15.$KERNEL_VERSION-android13.zip"
   fi
@@ -1006,6 +1355,19 @@ elif [ "${BUILD_SCOPE:-all}" = "k2esp" ]; then
 # 注意：这里的 Image-k2esp 是打过补丁的 oImage（patch_kp 已替换），SHA256SUMS 里记的就是打过补丁的 Image。
 diff -u "$ROOT/configs/k1-209-baseline.config" "config-k2esp-$KERNEL_VERSION.txt" || true
 (cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K2ESP-5.15.$KERNEL_VERSION-android13.zip" "Image-k2esp-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
+ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
+elif [ "${BUILD_SCOPE:-all}" = "k2es-knox" ]; then
+# k2es-knox 单编：把 K2ES-Knox 配置与仓库里的 K1 基线逐行打出来（人眼复核：只能是 CONFIG_KPM + CONFIG_WQ_POWER_EFFICIENT_DEFAULT + CONFIG_EDAC + SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS + 驱动换代的 KSU 符号，
+# seqno 修复是改 C 代码不改配置，故 K2ES-Knox 与 K2E 配置相比只多关掉的三项），再对 K2ES-Knox 的 zip 和 Image 做 SHA256SUMS。
+diff -u "$ROOT/configs/k1-209-baseline.config" "config-k2es-knox-$KERNEL_VERSION.txt" || true
+(cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K2ES-Knox-5.15.$KERNEL_VERSION-android13.zip" "Image-k2es-knox-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
+ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
+elif [ "${BUILD_SCOPE:-all}" = "k2esp-knox" ]; then
+# k2esp-knox 单编：把 K2ESP-Knox 配置与仓库里的 K1 基线逐行打出来（人眼复核：只能是 CONFIG_KPM + CONFIG_WQ_POWER_EFFICIENT_DEFAULT + CONFIG_EDAC + SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS + 驱动换代的 KSU 符号，
+# seqno 修复是改 C 代码不改配置，故 K2ESP-Knox 与 K2E 配置相比只多关掉的三项），再对 K2ESP-Knox 的 zip 和 Image 做 SHA256SUMS。
+# 注意：这里的 Image-k2esp-knox 是打过补丁的 oImage（patch_kp 已替换），SHA256SUMS 里记的就是打过补丁的 Image。
+diff -u "$ROOT/configs/k1-209-baseline.config" "config-k2esp-knox-$KERNEL_VERSION.txt" || true
+(cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K2ESP-Knox-5.15.$KERNEL_VERSION-android13.zip" "Image-k2esp-knox-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
 ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
 else
 (cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K1-5.15.$KERNEL_VERSION-android13.zip" "Image-k1-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
