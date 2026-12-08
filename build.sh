@@ -586,22 +586,26 @@ MODULE_PARM_DESC(fsync_enabled, "If false, fsync calls return 0 without writing 
 """
 open(p, "w").write(s.replace(anchor, inject, 1))
 # 3) do_fsync() 开头：关了就直接返回 0。
+# 注意：内核用 -Wdeclaration-after-statement，声明必须在语句之前。
+# 先声明 struct fd f，再检查开关，再赋值。
 anchor2 = "static int do_fsync(unsigned int fd, int datasync)\n{\n\tstruct fd f = fdget(fd);"
 assert anchor2 in s, "do_fsync anchor not found"
-inject2 = "static int do_fsync(unsigned int fd, int datasync)\n{\n\tif (!fsync_enabled)\n\t\treturn 0;\n\tstruct fd f = fdget(fd);"
+inject2 = "static int do_fsync(unsigned int fd, int datasync)\n{\n\tstruct fd f;\n\n\tif (!fsync_enabled)\n\t\treturn 0;\n\tf = fdget(fd);"
 s = open(p).read()
 open(p, "w").write(s.replace(anchor2, inject2, 1))
 # 4) syncfs syscall 开头：关了就直接返回 0。
 s = open(p).read()
 anchor3 = "SYSCALL_DEFINE1(syncfs, int, fd)\n{\n\tstruct fd f = fdget(fd);"
 assert anchor3 in s, "syncfs anchor not found"
-inject3 = "SYSCALL_DEFINE1(syncfs, int, fd)\n{\n\tif (!fsync_enabled)\n\t\treturn 0;\n\tstruct fd f = fdget(fd);"
+inject3 = "SYSCALL_DEFINE1(syncfs, int, fd)\n{\n\tstruct fd f;\n\n\tif (!fsync_enabled)\n\t\treturn 0;\n\tf = fdget(fd);"
 open(p, "w").write(s.replace(anchor3, inject3, 1))
 # 5) sync_file_range() 开头：关了就直接返回 0。
+# 注意：声明（int ret; struct address_space *mapping; loff_t endbyte; umode_t i_mode;）
+# 必须都在语句之前，所以把检查放在 ret = -EINVAL; 之前、所有声明之后。
 s = open(p).read()
-anchor4 = "int sync_file_range(struct file *file, loff_t offset, loff_t nbytes,\n\t\t    unsigned int flags)\n{\n\tint ret;"
+anchor4 = "\tumode_t i_mode;\n\n\tret = -EINVAL;"
 assert anchor4 in s, "sync_file_range anchor not found"
-inject4 = "int sync_file_range(struct file *file, loff_t offset, loff_t nbytes,\n\t\t    unsigned int flags)\n{\n\tint ret;\n\n\tif (!fsync_enabled)\n\t\treturn 0;"
+inject4 = "\tumode_t i_mode;\n\n\tif (!fsync_enabled)\n\t\treturn 0;\n\tret = -EINVAL;"
 open(p, "w").write(s.replace(anchor4, inject4, 1))
 print("fsync switch added")
 EOF_FSYNC_PY
