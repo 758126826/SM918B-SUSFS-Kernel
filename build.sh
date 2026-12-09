@@ -439,8 +439,10 @@ apply_mmc_pwq() {
 # Boeffla 唤醒锁屏蔽（第 9 项，保守版，clean-room 实现，按公开的 Boeffla 行为写，不照抄任何仓库文件）：
 # 新建 drivers/base/power/boeffla_wl_blocker.{c,h}，wakeup.c 里在 wakeup_source_report_event() 开头拦截，
 # Makefile + kernel/power/Kconfig 加 CONFIG_BOEFFLA_WL_BLOCKER，配置里打开。
-# 默认名单保守：只留 wlan_pno_wl、grip_wake_lock、898000.qcom,qup_uart；
-# 不屏蔽 wlan 和 qcom_rx_wakelock（屏蔽了收不到消息、WiFi 断连）。
+# 默认名单保守：v2（2026-12-09）起加 qcom_rx_wakelock，放最前面；
+# 只留 qcom_rx_wakelock、wlan_pno_wl、grip_wake_lock、898000.qcom,qup_uart；
+# 不屏蔽 wlan（屏蔽了收不到消息、WiFi 断连）。qcom_rx_wakelock 是高通 WiFi 接收唤醒锁，
+# 多个内核称其为“最常见且安全”的屏蔽项；若 WiFi Calling 异常，可在运行时改回名单，不用重刷。
 # 名单存在模块参数 wl_blocker_list 里，运行时可改（/sys/module/boeffla_wl_blocker/parameters/wl_blocker_list）。
 apply_boeffla_wl_blocker() {
   local d="drivers/base/power"
@@ -467,9 +469,9 @@ EOF_BOEFFLA_H
  * Boeffla-style Wakelock Blocker (conservative port for SM-S918B 5.15.209).
  * Blocks wakelocks named in the blocklist from waking the CPU, so the
  * system can stay in deep sleep longer on standby.
- * Default list is conservative: only wlan_pno_wl, grip_wake_lock and
- * 898000.qcom,qup_uart. It does NOT block wlan or qcom_rx_wakelock
- * (blocking those delays notifications and breaks WiFi).
+ * Default list is conservative: qcom_rx_wakelock, wlan_pno_wl, grip_wake_lock
+ * and 898000.qcom,qup_uart (v2 adds qcom_rx_wakelock at the front). It does
+ * NOT block wlan (blocking it delays notifications and breaks WiFi).
  * The list is a module parameter and can be changed at runtime via
  * /sys/module/boeffla_wl_blocker/parameters/wl_blocker_list
  * (semicolon-separated names).
@@ -478,7 +480,7 @@ EOF_BOEFFLA_H
 #include <linux/string.h>
 #include "boeffla_wl_blocker.h"
 
-static char *wl_blocker_list = "wlan_pno_wl;grip_wake_lock;898000.qcom,qup_uart";
+static char *wl_blocker_list = "qcom_rx_wakelock;wlan_pno_wl;grip_wake_lock;898000.qcom,qup_uart";
 module_param(wl_blocker_list, charp, 0644);
 MODULE_PARM_DESC(wl_blocker_list, "Semicolon-separated wakelock names to block");
 
@@ -658,6 +660,123 @@ print("sysrq.c SEC_MM guard added")
 EOF_SECMM_SYSRQ_PY
   grep -q "CONFIG_SEC_MM" "$f" || { echo "FAIL: sysrq.c 打完后找不到 CONFIG_SEC_MM，停止"; exit 1; }
   echo "SEC_MM sysrq 守卫：drivers/tty/sysrq.c 里的 mm_debug_dump_tasks 已用 #ifdef CONFIG_SEC_MM 包住（SEC_MM 关掉时不再链接它）"
+}
+# PEWQ 省电工作队列补丁（v2，2026-12-09）：把三组 mslezak 补丁合进来——
+# freak07 treewide b337d71（4 文件 7 行）+ freak07 vmstat 19a5ac1（1 文件 2 行）+
+# HolyAngel Pantah a7806dd 修正版（16 文件 26 行，mmc 跳过、pci 修正），共 21 文件 35 行。
+# 做法：把 schedule_delayed_work(...) 改成 queue_delayed_work(system_power_efficient_wq, ...)，
+# 把 queue_delayed_work/queue_work(system_freezable_wq, ...) 改成 system_freezable_power_efficient_wq。
+# 与已有的 CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y 互补：那个配置只影响新建队列，
+# 这里逐个改掉代码里显式调用的延迟工作，让它们跑在省电 CPU 上，少唤醒大核。
+# 两处修正（原补丁照抄编不过，2026-12-09 核对实测）：
+#   (1) mmc：原补丁写成 4 参数 queue_delayed_work(..., system_freezable_wq, work, delay)，函数只收 3 个，
+#       而且这一行 apply_mmc_pwq() 已经改过了，直接跳过，不碰。
+#   (2) pci 两处：原补丁同样 4 参数错误，修正成 3 参数（只把 system_freezable_wq 换成
+#       system_freezable_power_efficient_wq，其余不动）。
+#   (3) drm_probe_helper 第 2 处：三星 189/209 两树里都不是 schedule_delayed_work，而是
+#       mod_delayed_work(system_wq, &dev->mode_config.output_poll_work, 0);（分三行写）。
+#       改法：system_wq → system_power_efficient_wq，意图与原补丁一致（输出轮询工作移到省电队列）；
+#       这一行在文件里只出现 1 次，锚点唯一。
+# 每个锚点先计数（必须等于期望次数）再替换，次数不对就停止；打完检查新串确实在文件里。
+# 189/209 两树锚点已逐个核对：除 fs-writeback 两处缩进不同（189 是 1 个 tab，209 是 2 个 tab）外完全一致，
+# 这里按“去行首空白后整行相等”匹配，所以两树通用。
+apply_pewq_v2() {
+  python3 - <<'EOF_PEWQ_PY'
+sites = [
+  # (文件, 旧行去空白后, 新行去空白后, 期望次数)
+  # --- b337d71 treewide ---
+  ("fs/fs-writeback.c", "schedule_delayed_work(&dirtytime_work, dirtytime_expire_interval * HZ);", "queue_delayed_work(system_power_efficient_wq, &dirtytime_work, dirtytime_expire_interval * HZ);", 2),
+  ("fs/incfs/data_mgmt.c", "schedule_delayed_work(&log->ml_wakeup_work, msecs_to_jiffies(16));", "queue_delayed_work(system_power_efficient_wq, &log->ml_wakeup_work, msecs_to_jiffies(16));", 1),
+  ("kernel/sched/psi.c", "schedule_delayed_work(dwork, nsecs_to_jiffies(", "queue_delayed_work(system_power_efficient_wq, dwork, nsecs_to_jiffies(", 1),
+  ("kernel/sched/psi.c", "schedule_delayed_work(&group->avgs_work, PSI_FREQ);", "queue_delayed_work(system_power_efficient_wq, &group->avgs_work, PSI_FREQ);", 1),
+  ("mm/page_reporting.c", "schedule_delayed_work(&prdev->work, PAGE_REPORTING_DELAY);", "queue_delayed_work(system_power_efficient_wq, &prdev->work, PAGE_REPORTING_DELAY);", 2),
+  # --- 19a5ac1 vmstat ---
+  ("mm/vmstat.c", "schedule_delayed_work(&shepherd,", "queue_delayed_work(system_power_efficient_wq, &shepherd,", 2),
+  # --- a7806dd Pantah (修正版) ---
+  ("drivers/base/dd.c", "schedule_delayed_work(&deferred_probe_timeout_work,", "queue_delayed_work(system_power_efficient_wq, &deferred_probe_timeout_work,", 1),
+  ("drivers/base/devcoredump.c", "schedule_delayed_work(&devcd->del_wk, DEVCD_TIMEOUT);", "queue_delayed_work(system_power_efficient_wq, &devcd->del_wk, DEVCD_TIMEOUT);", 1),
+  ("drivers/gpu/drm/drm_dp_cec.c", "schedule_delayed_work(&aux->cec.unregister_work,", "queue_delayed_work(system_power_efficient_wq, &aux->cec.unregister_work,", 1),
+  ("drivers/gpu/drm/drm_probe_helper.c", "schedule_delayed_work(&dev->mode_config.output_poll_work, delay);", "queue_delayed_work(system_power_efficient_wq, &dev->mode_config.output_poll_work, delay);", 1),
+  ("drivers/gpu/drm/drm_probe_helper.c", "schedule_delayed_work(delayed_work, DRM_OUTPUT_POLL_PERIOD);", "queue_delayed_work(system_power_efficient_wq, delayed_work, DRM_OUTPUT_POLL_PERIOD);", 1),
+  ("drivers/gpu/drm/drm_probe_helper.c", "mod_delayed_work(system_wq,", "mod_delayed_work(system_power_efficient_wq,", 1),
+  ("drivers/input/input-poller.c", "queue_delayed_work(system_freezable_wq, &poller->work, delay);", "queue_delayed_work(system_freezable_power_efficient_wq, &poller->work, delay);", 1),
+  ("drivers/leds/trigger/ledtrig-netdev.c", "schedule_delayed_work(&trigger_data->work, 0);", "queue_delayed_work(system_power_efficient_wq, &trigger_data->work, 0);", 1),
+  ("drivers/leds/trigger/ledtrig-netdev.c", "schedule_delayed_work(&trigger_data->work,", "queue_delayed_work(system_power_efficient_wq, &trigger_data->work,", 1),
+  ("drivers/media/cec/core/cec-adap.c", "schedule_delayed_work(&data->work,", "queue_delayed_work(system_power_efficient_wq, &data->work,", 1),
+  ("drivers/pci/pci.c", "queue_delayed_work(system_freezable_wq, &pci_pme_work,", "queue_delayed_work(system_freezable_power_efficient_wq, &pci_pme_work,", 1),
+  ("drivers/pci/pci.c", "queue_delayed_work(system_freezable_wq,", "queue_delayed_work(system_freezable_power_efficient_wq,", 1),
+  ("drivers/remoteproc/remoteproc_core.c", "queue_work(system_freezable_wq, &rproc->crash_handler);", "queue_work(system_freezable_power_efficient_wq, &rproc->crash_handler);", 1),
+  ("drivers/scsi/ufs/ufs-debugfs.c", "queue_delayed_work(system_freezable_wq, &hba->debugfs_ee_work, delay);", "queue_delayed_work(system_freezable_power_efficient_wq, &hba->debugfs_ee_work, delay);", 1),
+  ("drivers/scsi/ufs/ufshpb.c", "schedule_delayed_work(&hpb->ufshpb_read_to_work,", "queue_delayed_work(system_power_efficient_wq, &hpb->ufshpb_read_to_work,", 3),
+  ("drivers/usb/dwc3/core.c", "queue_work(system_freezable_wq, &dwc->drd_work);", "queue_work(system_freezable_power_efficient_wq, &dwc->drd_work);", 1),
+  ("drivers/usb/storage/usb.c", "queue_delayed_work(system_freezable_wq, &us->scan_dwork,", "queue_delayed_work(system_freezable_power_efficient_wq, &us->scan_dwork,", 1),
+  ("fs/fuse/virtio_fs.c", "schedule_delayed_work(&fsvq->dispatch_work,", "queue_delayed_work(system_power_efficient_wq, &fsvq->dispatch_work,", 3),
+  ("fs/fuse/virtio_fs.c", "schedule_delayed_work(&fsvq->dispatch_work, 0);", "queue_delayed_work(system_power_efficient_wq, &fsvq->dispatch_work, 0);", 1),
+  ("fs/namespace.c", "schedule_delayed_work(&delayed_mntput_work, 1);", "queue_delayed_work(system_power_efficient_wq, &delayed_mntput_work, 1);", 1),
+  ("fs/nfs/namespace.c", "schedule_delayed_work(&nfs_automount_task, timeout);", "queue_delayed_work(system_power_efficient_wq, &nfs_automount_task, timeout);", 2),
+]
+import os, sys
+total = 0
+for f, old, new, exp in sites:
+    assert os.path.exists(f), f"PEWQ: 找不到 {f}"
+    lines = open(f).read().split("\n")
+    # 幂等检查：新串已存在说明重复打补丁，停止。
+    n_new = sum(1 for ln in lines if ln.strip() == new)
+    assert n_new == 0, f"PEWQ: {f} 里已有新串 {new!r}（重复打补丁？）"
+    n_old = sum(1 for ln in lines if ln.strip() == old)
+    assert n_old == exp, f"PEWQ: {f} 里锚点 {old!r} 出现 {n_old} 次（期望 {exp} 次），树变了，停止"
+    out = []
+    for ln in lines:
+        if ln.strip() == old:
+            indent = ln[:len(ln) - len(ln.lstrip())]
+            out.append(indent + new)
+            total += 1
+        else:
+            out.append(ln)
+    open(f, "w").write("\n".join(out))
+print(f"PEWQ v2: 35 处已改到省电队列（21 个文件）")
+assert total == 35, f"PEWQ: 一共改了 {total} 处（期望 35 处），停止"
+EOF_PEWQ_PY
+  # 打完复核：每组至少一处新串在树里。
+  grep -q "queue_delayed_work(system_power_efficient_wq, &dirtytime_work" fs/fs-writeback.c || { echo "FAIL: PEWQ 打完后 fs-writeback.c 里找不到新串，停止"; exit 1; }
+  grep -q "queue_delayed_work(system_power_efficient_wq, &shepherd," mm/vmstat.c || { echo "FAIL: PEWQ 打完后 mm/vmstat.c 里找不到新串，停止"; exit 1; }
+  grep -q "queue_delayed_work(system_freezable_power_efficient_wq, &hba->debugfs_ee_work" drivers/scsi/ufs/ufs-debugfs.c || { echo "FAIL: PEWQ 打完后 ufs-debugfs.c 里找不到新串，停止"; exit 1; }
+  echo "PEWQ v2：三组补丁已打（b337d71 + 19a5ac1 + a7806dd 修正版，21 文件 35 行）"
+}
+# v2 通用配置（189v2 与 209v2 都做）：BBRv1 网络拥塞控制。
+# 189/209 基线都没有 BBR（只有 CUBIC），TCP_CONG_ADVANCED 也没开；NET_SCH_FQ=y 两边都有，不动。
+# 先开 TCP_CONG_ADVANCED（BBR 在它的 if 块里，不开选不上），再加 TCP_CONG_BBR=m，
+# 默认拥塞控制改成 bbr。运行时可用 sysctl 换回 cubic，不用重刷。
+apply_v2_config_common() {
+  ./scripts/config --file "$CFG" --enable TCP_CONG_ADVANCED || { echo "FAIL: 开不了 CONFIG_TCP_CONG_ADVANCED"; exit 1; }
+  ./scripts/config --file "$CFG" --module TCP_CONG_BBR || { echo "FAIL: 加不了 CONFIG_TCP_CONG_BBR=m"; exit 1; }
+  ./scripts/config --file "$CFG" --set-str DEFAULT_TCP_CONG "bbr" || { echo "FAIL: 默认拥塞控制改不成 bbr"; exit 1; }
+  echo "v2 通用配置：TCP_CONG_ADVANCED=y、TCP_CONG_BBR=m、DEFAULT_TCP_CONG=bbr"
+}
+# v2 189 专属配置（209 已有这三项，不用重复做）：TMPFS_XATTR 开、PM_DEBUG 关、命令行 kasan 改 off。
+# PM_SLEEP_DEBUG 是 def_bool y 且 depends on PM_DEBUG，PM_DEBUG 关掉后它自动消失；这里显式再关一次，求稳。
+apply_v2_config_189() {
+  apply_v2_config_common
+  ./scripts/config --file "$CFG" --enable TMPFS_XATTR || { echo "FAIL: 开不了 CONFIG_TMPFS_XATTR"; exit 1; }
+  ./scripts/config --file "$CFG" --disable PM_DEBUG || { echo "FAIL: 关不了 CONFIG_PM_DEBUG"; exit 1; }
+  ./scripts/config --file "$CFG" --disable PM_SLEEP_DEBUG || { echo "FAIL: 关不了 CONFIG_PM_SLEEP_DEBUG"; exit 1; }
+  ./scripts/config --file "$CFG" --set-str CMDLINE "stack_depot_disable=on kasan=off kvm-arm.mode=protected cgroup_disable=pressure" || { echo "FAIL: CMDLINE 改不成 kasan=off"; exit 1; }
+  echo "v2 189 专属配置：TMPFS_XATTR=y、PM_DEBUG 关、PM_SLEEP_DEBUG 关、CMDLINE kasan=off"
+}
+# v2 守卫附加检查（在共享的 guard_k2es_knox_config 通过之后再查，只查 v2 新加的项；
+# 不放进共享守卫里，因为旧 scope（k2es-knox、k2es-knox-189）没有这些项，放进去会误报）。
+# $1 = 生成的 .config 路径，$2 = "189" 或 "209"。
+guard_v2_extra() {
+  local cfg="$1" ver="$2"
+  grep -q "^CONFIG_TCP_CONG_ADVANCED=y" "$cfg" || { echo "FAIL: v2 里没有 CONFIG_TCP_CONG_ADVANCED=y"; exit 1; }
+  grep -q "^CONFIG_TCP_CONG_BBR=m" "$cfg" || { echo "FAIL: v2 里没有 CONFIG_TCP_CONG_BBR=m"; exit 1; }
+  grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr"' "$cfg" || { echo "FAIL: v2 里 DEFAULT_TCP_CONG 不是 bbr"; exit 1; }
+  if [ "$ver" = "189" ]; then
+    grep -q "^CONFIG_TMPFS_XATTR=y" "$cfg" || { echo "FAIL: v2-189 里没有 CONFIG_TMPFS_XATTR=y"; exit 1; }
+    grep -q "^# CONFIG_PM_DEBUG is not set" "$cfg" || { echo "FAIL: v2-189 里 CONFIG_PM_DEBUG 没关掉"; exit 1; }
+    grep -q '^CONFIG_CMDLINE="stack_depot_disable=on kasan=off kvm-arm.mode=protected cgroup_disable=pressure"' "$cfg" || { echo "FAIL: v2-189 里 CMDLINE 不是 kasan=off"; exit 1; }
+  fi
+  echo "v2 附加守卫通过：BBR 已加（+ 189 专属三项已加）"
 }
 apply_tuning_k2esp_knox() {
   # K2ESP-Knox（去三星安全三合一版，2026-12-08，用户要求）：K2ESP + 关掉三个三星安全相关配置。
@@ -964,7 +1083,7 @@ guard_k2esp_config() {
 # 差异只能是 KPM + WQ_POWER_EFFICIENT_DEFAULT + EDAC + 上面三项（+ 驱动换代的 KSU 符号）。
 guard_k2es_knox_config() {
   local base="$1" new="$2"
-  echo "== K2ES-Knox 守卫：除 SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 外三星配置 0 改动，SLUB/SCHED/DEBUG_KERNEL 不动，AUDIT 不动（AUDITSYSCALL 保持 y），差异只能是 KPM + WQ_POWER_EFFICIENT_DEFAULT + EDAC + 上面三项 + CPU_IDLE_GOV_MENU/TEO（+ 驱动换代的 KSU 符号） =="
+  echo "== K2ES-Knox 守卫：除 SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 外三星配置 0 改动，SLUB/SCHED/DEBUG_KERNEL 不动，AUDIT 不动（AUDITSYSCALL 保持 y），差异只能是 KPM + WQ_POWER_EFFICIENT_DEFAULT + EDAC + 上面三项 + CPU_IDLE_GOV_MENU/TEO + BOEFFLA_WL_BLOCKER + v2 项（TMPFS_XATTR/PM_DEBUG/PM_SLEEP_DEBUG/CMDLINE/TCP_CONG_ADVANCED/TCP_CONG_BBR/DEFAULT_TCP_CONG）（+ 驱动换代的 KSU 符号） =="
   for p in CONFIG_SEC_ CONFIG_SAMSUNG_ CONFIG_KNOX_; do
     if ! diff <(grep "^$p" "$base" | grep -v -e '^CONFIG_SEC_MM=' -e '^CONFIG_SAMSUNG_BINDER_MONITOR=' -e '^CONFIG_SAMSUNG_FREECESS=' | sort) <(grep "^$p" "$new" | grep -v -e '^CONFIG_SEC_MM=' -e '^CONFIG_SAMSUNG_BINDER_MONITOR=' -e '^CONFIG_SAMSUNG_FREECESS=' | sort) >/dev/null; then
       echo "FAIL: $p 在 K1→K2ES-Knox 间变了（除 SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 外三星配置不许动），停止"; diff <(grep "^$p" "$base" | grep -v -e '^CONFIG_SEC_MM=' -e '^CONFIG_SAMSUNG_BINDER_MONITOR=' -e '^CONFIG_SAMSUNG_FREECESS=' | sort) <(grep "^$p" "$new" | grep -v -e '^CONFIG_SEC_MM=' -e '^CONFIG_SAMSUNG_BINDER_MONITOR=' -e '^CONFIG_SAMSUNG_FREECESS=' | sort) | head -20; exit 1
@@ -979,9 +1098,9 @@ guard_k2es_knox_config() {
     a=$(grep "^$s=" "$base" || grep "^# $s is not set" "$base" || echo "$s=missing"); b=$(grep "^$s=" "$new" || grep "^# $s is not set" "$new" || echo "$s=missing")
     [ "$a" = "$b" ] || { echo "FAIL: $s 变了（$a → $b），K2ES-Knox 不许动 SLUB/SCHED/DEBUG_KERNEL，停止"; exit 1; }
   done
-  # 严格差异检查：去掉驱动换代的 CONFIG_KSU_* 行之后，剩下的差异只能是 KPM、WQ_POWER_EFFICIENT_DEFAULT、EDAC（含 EDAC 的子选项）+ SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 三项 + CPU_IDLE_GOV_MENU/TEO。
-  extra=$(diff "$base" "$new" | grep -E '^[<>]' | grep -v 'CONFIG_KSU' | grep -v '^[<>] # CONFIG_KPM is not set' | grep -v '^[<>] CONFIG_KPM=' | grep -v '^[<>] # CONFIG_WQ_POWER_EFFICIENT_DEFAULT is not set' | grep -v '^[<>] CONFIG_WQ_POWER_EFFICIENT_DEFAULT=' | grep -v '^[<>] CONFIG_EDAC=' | grep -v '^[<>] # CONFIG_EDAC is not set' | grep -v 'CONFIG_EDAC_' | grep -v '^[<>] CONFIG_SEC_MM=' | grep -v '^[<>] # CONFIG_SEC_MM is not set' | grep -v '^[<>] CONFIG_SAMSUNG_BINDER_MONITOR=' | grep -v '^[<>] # CONFIG_SAMSUNG_BINDER_MONITOR is not set' | grep -v '^[<>] CONFIG_SAMSUNG_FREECESS=' | grep -v '^[<>] # CONFIG_SAMSUNG_FREECESS is not set' | grep -v '^[<>] CONFIG_CPU_IDLE_GOV_MENU=' | grep -v '^[<>] # CONFIG_CPU_IDLE_GOV_MENU is not set' | grep -v '^[<>] CONFIG_CPU_IDLE_GOV_TEO=' | grep -v '^[<>] # CONFIG_CPU_IDLE_GOV_TEO is not set' | grep -v '^[<>] CONFIG_BOEFFLA_WL_BLOCKER=' | grep -v '^[<>] # CONFIG_BOEFFLA_WL_BLOCKER is not set' || true)
-  [ -z "$extra" ] || { echo "FAIL: K1→K2ES-Knox 间除了 KPM/WQ_POWER_EFFICIENT_DEFAULT/EDAC/SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS/CPU_IDLE_GOV_MENU/TEO/BOEFFLA_WL_BLOCKER（和驱动换代的 KSU 符号）还有其他变化，停止"; echo "$extra" | head -20; exit 1; }
+  # 严格差异检查：去掉驱动换代的 CONFIG_KSU_* 行之后，剩下的差异只能是 KPM、WQ_POWER_EFFICIENT_DEFAULT、EDAC（含 EDAC 的子选项）+ SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 三项 + CPU_IDLE_GOV_MENU/TEO + BOEFFLA_WL_BLOCKER + v2 项（TMPFS_XATTR、PM_DEBUG、PM_SLEEP_DEBUG、CMDLINE、TCP_CONG_ADVANCED、TCP_CONG_BBR、DEFAULT_TCP_CONG，2026-12-09 v2 加）。
+  extra=$(diff "$base" "$new" | grep -E '^[<>]' | grep -v 'CONFIG_KSU' | grep -v '^[<>] # CONFIG_KPM is not set' | grep -v '^[<>] CONFIG_KPM=' | grep -v '^[<>] # CONFIG_WQ_POWER_EFFICIENT_DEFAULT is not set' | grep -v '^[<>] CONFIG_WQ_POWER_EFFICIENT_DEFAULT=' | grep -v '^[<>] CONFIG_EDAC=' | grep -v '^[<>] # CONFIG_EDAC is not set' | grep -v 'CONFIG_EDAC_' | grep -v '^[<>] CONFIG_SEC_MM=' | grep -v '^[<>] # CONFIG_SEC_MM is not set' | grep -v '^[<>] CONFIG_SAMSUNG_BINDER_MONITOR=' | grep -v '^[<>] # CONFIG_SAMSUNG_BINDER_MONITOR is not set' | grep -v '^[<>] CONFIG_SAMSUNG_FREECESS=' | grep -v '^[<>] # CONFIG_SAMSUNG_FREECESS is not set' | grep -v '^[<>] CONFIG_CPU_IDLE_GOV_MENU=' | grep -v '^[<>] # CONFIG_CPU_IDLE_GOV_MENU is not set' | grep -v '^[<>] CONFIG_CPU_IDLE_GOV_TEO=' | grep -v '^[<>] # CONFIG_CPU_IDLE_GOV_TEO is not set' | grep -v '^[<>] CONFIG_BOEFFLA_WL_BLOCKER=' | grep -v '^[<>] # CONFIG_BOEFFLA_WL_BLOCKER is not set' | grep -v '^[<>] CONFIG_TMPFS_XATTR=' | grep -v '^[<>] # CONFIG_TMPFS_XATTR is not set' | grep -v '^[<>] CONFIG_PM_DEBUG=' | grep -v '^[<>] # CONFIG_PM_DEBUG is not set' | grep -v '^[<>] CONFIG_PM_SLEEP_DEBUG=' | grep -v '^[<>] # CONFIG_PM_SLEEP_DEBUG is not set' | grep -v '^[<>] CONFIG_CMDLINE=' | grep -v '^[<>] CONFIG_TCP_CONG_ADVANCED=' | grep -v '^[<>] # CONFIG_TCP_CONG_ADVANCED is not set' | grep -v '^[<>] CONFIG_TCP_CONG_BBR=' | grep -v '^[<>] # CONFIG_TCP_CONG_BBR is not set' | grep -v '^[<>] CONFIG_DEFAULT_TCP_CONG=' || true)
+  [ -z "$extra" ] || { echo "FAIL: K1→K2ES-Knox 间除了 KPM/WQ_POWER_EFFICIENT_DEFAULT/EDAC/SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS/CPU_IDLE_GOV_MENU/TEO/BOEFFLA_WL_BLOCKER/TMPFS_XATTR/PM_DEBUG/PM_SLEEP_DEBUG/CMDLINE/TCP_CONG_ADVANCED/TCP_CONG_BBR/DEFAULT_TCP_CONG（和驱动换代的 KSU 符号）还有其他变化，停止"; echo "$extra" | head -20; exit 1; }
   grep -q "^CONFIG_KPM=y" "$new" || { echo "FAIL: K2ES-Knox 里没有 CONFIG_KPM=y"; exit 1; }
   grep -q "^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y" "$new" || { echo "FAIL: K2ES-Knox 里没有 CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y"; exit 1; }
   grep -q "^# CONFIG_EDAC is not set" "$new" || { echo "FAIL: K2ES-Knox 里 CONFIG_EDAC 没关掉"; exit 1; }
@@ -1191,6 +1310,38 @@ case "${BUILD_SCOPE:-all}" in
     [ -f "$ROOT/configs/k1-189-baseline.config" ] || { echo "FAIL: 找不到 K1-189 基线配置 $ROOT/configs/k1-189-baseline.config"; exit 1; }
     guard_k2es_knox_config "$ROOT/configs/k1-189-baseline.config" "$WORKDIR/config-k2es-knox-189-$KERNEL_VERSION.txt"
     ;;
+  k2es-knox-189v2)
+    # K2ES-Knox-189v2：189 版 v2（2026-12-09，用户已过目清单）：k2es-knox-189 的 9 项 + v2 新增项——
+    # PEWQ 三组补丁（b337d71 + 19a5ac1 + a7806dd 修正版，21 文件 35 行）+ Boeffla 名单加 qcom_rx_wakelock +
+    # BBRv1（TCP_CONG_ADVANCED=y、TCP_CONG_BBR=m、DEFAULT_TCP_CONG=bbr）+ TMPFS_XATTR=y +
+    # PM_DEBUG/PM_SLEEP_DEBUG 关 + CMDLINE kasan 改 off。MENU 恢复默认，TEO 只编进内核不用。
+    # 189 专属：sysrq SEC_MM 守卫（apply_secmm_sysrq_guard_189）仍要打；守卫基线用 k1-189。
+    enable_susfs_base
+    set_version_string
+    apply_tuning_k2es_knox
+    apply_secmm_sysrq_guard_189
+    apply_pewq_v2
+    apply_v2_config_189
+    build_one "k2es-knox-189v2"
+    [ -f "$ROOT/configs/k1-189-baseline.config" ] || { echo "FAIL: 找不到 K1-189 基线配置 $ROOT/configs/k1-189-baseline.config"; exit 1; }
+    guard_k2es_knox_config "$ROOT/configs/k1-189-baseline.config" "$WORKDIR/config-k2es-knox-189v2-$KERNEL_VERSION.txt"
+    guard_v2_extra "$WORKDIR/config-k2es-knox-189v2-$KERNEL_VERSION.txt" "189"
+    ;;
+  k2es-knox-209v2)
+    # K2ES-Knox-209v2：209 版 v2（2026-12-09，用户已过目清单）：k2es-knox 的 9 项 + v2 新增项——
+    # PEWQ 三组补丁 + Boeffla 名单加 qcom_rx_wakelock + BBRv1。
+    # TMPFS_XATTR/PM_DEBUG 关/kasan=off 在 209 基线里已有，不用重复做。
+    # 209 不用 sysrq SEC_MM 守卫（209 的 sysrq.c 不调用 mm_debug_dump_tasks）；守卫基线用 k1-209。
+    enable_susfs_base
+    set_version_string
+    apply_tuning_k2es_knox
+    apply_pewq_v2
+    apply_v2_config_common
+    build_one "k2es-knox-209v2"
+    [ -f "$ROOT/configs/k1-209-baseline.config" ] || { echo "FAIL: 找不到 K1 基线配置 $ROOT/configs/k1-209-baseline.config"; exit 1; }
+    guard_k2es_knox_config "$ROOT/configs/k1-209-baseline.config" "$WORKDIR/config-k2es-knox-209v2-$KERNEL_VERSION.txt"
+    guard_v2_extra "$WORKDIR/config-k2es-knox-209v2-$KERNEL_VERSION.txt" "209"
+    ;;
   k2p)
     # K2P：K2D + KernelPatch（见 patch_kp）：只开 KPM（见 apply_tuning_k2p），
     # 编完后用 kptools 把 SukiSU KP main HEAD（ABI v2）的 kpimg 打进 Image，再打包。
@@ -1255,7 +1406,7 @@ case "${BUILD_SCOPE:-all}" in
     guard_k2_config "$WORKDIR/config-k1-$KERNEL_VERSION.txt" "$WORKDIR/config-k3-$KERNEL_VERSION.txt"
     ;;
   *)
-    echo "FAIL: BUILD_SCOPE 只能是 k1、k2、k2d、k2k、k2e、k2s、k2es、k2p、k2esp、k2es-knox、k2esp-knox、k2es-knox-189 或 all（实际 ${BUILD_SCOPE:-all}）"; exit 1 ;;
+    echo "FAIL: BUILD_SCOPE 只能是 k1、k2、k2d、k2k、k2e、k2s、k2es、k2p、k2esp、k2es-knox、k2esp-knox、k2es-knox-189、k2es-knox-189v2、k2es-knox-209v2 或 all（实际 ${BUILD_SCOPE:-all}）"; exit 1 ;;
 esac
 
 # ---------- 7. 打包（规格 §8，M7/M8） ----------
@@ -1333,6 +1484,16 @@ elif [ "${BUILD_SCOPE:-all}" = "k2es-knox-189" ]; then
   # 版本区分靠 zip 文件名里的 5.15.189。
   sed -i 's|^kernel.string=.*|kernel.string=SM-S918B 5.15.178-android13-8-31998796-abS918BXXS8EZA1 + SukiSU builtin + SUSFS + K2ES-Knox 去三星安全版|' anykernel3/anykernel.sh
   grep -q "K2ES-Knox 去三星安全版" anykernel3/anykernel.sh || { echo "FAIL: anykernel.sh 的 kernel.string 没改成 K2ES-Knox 去三星安全版"; exit 1; }
+elif [ "${BUILD_SCOPE:-all}" = "k2es-knox-189v2" ]; then
+  TAGS="k2es-knox-189v2"
+  # v2 包的 kernel.string 加 v2 标记（手机上能和 v1 区分开），版本区分仍靠 zip 文件名里的 5.15.189。
+  sed -i 's|^kernel.string=.*|kernel.string=SM-S918B 5.15.178-android13-8-31998796-abS918BXXS8EZA1 + SukiSU builtin + SUSFS + K2ES-Knox-v2 去三星安全版|' anykernel3/anykernel.sh
+  grep -q "K2ES-Knox-v2 去三星安全版" anykernel3/anykernel.sh || { echo "FAIL: anykernel.sh 的 kernel.string 没改成 K2ES-Knox-v2 去三星安全版"; exit 1; }
+elif [ "${BUILD_SCOPE:-all}" = "k2es-knox-209v2" ]; then
+  TAGS="k2es-knox-209v2"
+  # v2 包的 kernel.string 加 v2 标记（手机上能和 v1 区分开），版本区分仍靠 zip 文件名里的 5.15.209。
+  sed -i 's|^kernel.string=.*|kernel.string=SM-S918B 5.15.178-android13-8-31998796-abS918BXXS8EZA1 + SukiSU builtin + SUSFS + K2ES-Knox-v2 去三星安全版|' anykernel3/anykernel.sh
+  grep -q "K2ES-Knox-v2 去三星安全版" anykernel3/anykernel.sh || { echo "FAIL: anykernel.sh 的 kernel.string 没改成 K2ES-Knox-v2 去三星安全版"; exit 1; }
 else
   TAGS="k1 k2 k3"
 fi
@@ -1359,6 +1520,10 @@ for tag in $TAGS; do
     OUT="SM918B-SUSFS-K2ESP-Knox-5.15.$KERNEL_VERSION-android13.zip"
   elif [ "$tag" = "k2es-knox-189" ]; then
     OUT="SM918B-SUSFS-K2ES-Knox-5.15.$KERNEL_VERSION-android13.zip"
+  elif [ "$tag" = "k2es-knox-189v2" ]; then
+    OUT="SM918B-SUSFS-K2ES-Knox-v2-5.15.$KERNEL_VERSION-android13.zip"
+  elif [ "$tag" = "k2es-knox-209v2" ]; then
+    OUT="SM918B-SUSFS-K2ES-Knox-v2-5.15.$KERNEL_VERSION-android13.zip"
   else
     OUT="SM918B-SUSFS-K${tag#k}-5.15.$KERNEL_VERSION-android13.zip"
   fi
@@ -1446,6 +1611,18 @@ elif [ "${BUILD_SCOPE:-all}" = "k2es-knox-189" ]; then
 # 再对 K2ES-Knox-189 的 zip 和 Image 做 SHA256SUMS。注意：基线必须是 k1-189-baseline.config，不能用 209 基线。
 diff -u "$ROOT/configs/k1-189-baseline.config" "config-k2es-knox-189-$KERNEL_VERSION.txt" || true
 (cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K2ES-Knox-5.15.$KERNEL_VERSION-android13.zip" "Image-k2es-knox-189-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
+ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
+elif [ "${BUILD_SCOPE:-all}" = "k2es-knox-189v2" ]; then
+# k2es-knox-189v2 单编：把 189v2 配置与 189 的 K1 基线逐行打出来（人眼复核：只能是 CONFIG_KPM + CONFIG_WQ_POWER_EFFICIENT_DEFAULT + CONFIG_EDAC + SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS + v2 项 TMPFS_XATTR/PM_DEBUG/PM_SLEEP_DEBUG/CMDLINE/TCP_CONG_ADVANCED/TCP_CONG_BBR/DEFAULT_TCP_CONG + 驱动换代的 KSU 符号），
+# 再对 189v2 的 zip 和 Image 做 SHA256SUMS。注意：基线必须是 k1-189-baseline.config，不能用 209 基线。
+diff -u "$ROOT/configs/k1-189-baseline.config" "config-k2es-knox-189v2-$KERNEL_VERSION.txt" || true
+(cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K2ES-Knox-v2-5.15.$KERNEL_VERSION-android13.zip" "Image-k2es-knox-189v2-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
+ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
+elif [ "${BUILD_SCOPE:-all}" = "k2es-knox-209v2" ]; then
+# k2es-knox-209v2 单编：把 209v2 配置与 209 的 K1 基线逐行打出来（人眼复核：只能是 CONFIG_KPM + CONFIG_WQ_POWER_EFFICIENT_DEFAULT + CONFIG_EDAC + SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS + v2 项 TCP_CONG_ADVANCED/TCP_CONG_BBR/DEFAULT_TCP_CONG + 驱动换代的 KSU 符号；TMPFS_XATTR/PM_DEBUG/CMDLINE 在 209 基线里已有，不算新增），
+# 再对 209v2 的 zip 和 Image 做 SHA256SUMS。
+diff -u "$ROOT/configs/k1-209-baseline.config" "config-k2es-knox-209v2-$KERNEL_VERSION.txt" || true
+(cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K2ES-Knox-v2-5.15.$KERNEL_VERSION-android13.zip" "Image-k2es-knox-209v2-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
 ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
 else
 (cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K1-5.15.$KERNEL_VERSION-android13.zip" "Image-k1-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
