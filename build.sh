@@ -1052,7 +1052,7 @@ build_one() {
   echo "OK: $tag 自检通过"
 }
 
-# BUILD_SCOPE：k1 只编 K1；k2 只编 K2（不编 K1/K3，省时间）；k2d 只编 K2D（只换驱动 + KPM，不做省电改动）；k2k 只编 K2K（K2D + 删 Knox，实测内核里无 Knox Kconfig 项可删，故与 K2D 配置相同）；k2e 只编 K2E（K2D + A 档省电两项：开 WQ_POWER_EFFICIENT_DEFAULT、关 EDAC，已验证安全）；k2s 只编 K2S（K2D + SELinux seqno 隐藏修复：在 susfs_sel_write_access 里加 avd.seqno = 1，不改配置）；k2es 只编 K2ES（K2E + SELinux seqno 隐藏修复：省电两项 + avd.seqno = 1）；k2p 只编 K2P（K2D + KernelPatch：编完后用 kptools 把 SukiSU KP main HEAD（ABI v2）的 kpimg 打进 Image，让管理器显示 KPM 支持）；k2esp 只编 K2ESP（K2ES + KernelPatch：省电两项 + avd.seqno = 1 + KP 打包，三合一）；all 编 K1/K2/K3（默认）。
+# BUILD_SCOPE：k1 只编 K1；k2 只编 K2（不编 K1/K3，省时间）；k2d 只编 K2D（只换驱动 + KPM，不做省电改动）；k2k 只编 K2K（K2D + 删 Knox，实测内核里无 Knox Kconfig 项可删，故与 K2D 配置相同）；k2e 只编 K2E（K2D + A 档省电两项：开 WQ_POWER_EFFICIENT_DEFAULT、关 EDAC，已验证安全）；k2s 只编 K2S（K2D + SELinux seqno 隐藏修复：在 susfs_sel_write_access 里加 avd.seqno = 1，不改配置）；k2es 只编 K2ES（K2E + SELinux seqno 隐藏修复：省电两项 + avd.seqno = 1）；k2p 只编 K2P（K2D + KernelPatch：编完后用 kptools 把 SukiSU KP main HEAD（ABI v2）的 kpimg 打进 Image，让管理器显示 KPM 支持）；k2esp 只编 K2ESP（K2ES + KernelPatch：省电两项 + avd.seqno = 1 + KP 打包，三合一）；k2es-knox-189 只编 K2ES-Knox-189（K2ES-Knox 9 项移植到 189 底版，守卫用 k1-189 基线）；all 编 K1/K2/K3（默认）。
 # k2/k2d 单编时不编 K1，所以守卫的 K1 基线用仓库里存的 configs/k1-209-baseline.config
 # （Run #27 K1-209 的 .config，与已发给 Young 并刷机成功的包 byte-identical 的那版），
 # 而不是本轮现编的 config-k1。注意：K1 基线是旧 builtin 驱动（4bec532）下编出的，
@@ -1137,6 +1137,20 @@ case "${BUILD_SCOPE:-all}" in
     [ -f "$ROOT/configs/k1-209-baseline.config" ] || { echo "FAIL: 找不到 K1 基线配置 $ROOT/configs/k1-209-baseline.config"; exit 1; }
     guard_k2es_knox_config "$ROOT/configs/k1-209-baseline.config" "$WORKDIR/config-k2es-knox-$KERNEL_VERSION.txt"
     ;;
+  k2es-knox-189)
+    # K2ES-Knox-189：K2ES-Knox 的 9 项全部移植到 189 底版（2026-12-09，用户要求：209 包感觉耗电，
+    # 要 189+Knox 与 209+Knox 公平对比耗电）。调优函数与 k2es-knox 完全相同（apply_tuning_k2es_knox，
+    # 9 项：SukiSU builtin-new + KPM + WQ 省电 + EDAC 关 + seqno 修复 + 三星三项关 + MMC 省电队列 +
+    # Boeffla 保守名单 + Fsync 开关默认开；MENU 恢复默认，TEO 只编进内核不用）。
+    # 唯一区别：守卫基线用 189 的 K1 基线（configs/k1-189-baseline.config，Run #27 K1-189 的生成 .config），
+    # 不能用 209 基线（189/209 有 91 处配置差异，会误报）。KERNEL_VERSION=189 时跑本分支。
+    enable_susfs_base
+    set_version_string
+    apply_tuning_k2es_knox
+    build_one "k2es-knox-189"
+    [ -f "$ROOT/configs/k1-189-baseline.config" ] || { echo "FAIL: 找不到 K1-189 基线配置 $ROOT/configs/k1-189-baseline.config"; exit 1; }
+    guard_k2es_knox_config "$ROOT/configs/k1-189-baseline.config" "$WORKDIR/config-k2es-knox-189-$KERNEL_VERSION.txt"
+    ;;
   k2p)
     # K2P：K2D + KernelPatch（见 patch_kp）：只开 KPM（见 apply_tuning_k2p），
     # 编完后用 kptools 把 SukiSU KP main HEAD（ABI v2）的 kpimg 打进 Image，再打包。
@@ -1201,7 +1215,7 @@ case "${BUILD_SCOPE:-all}" in
     guard_k2_config "$WORKDIR/config-k1-$KERNEL_VERSION.txt" "$WORKDIR/config-k3-$KERNEL_VERSION.txt"
     ;;
   *)
-    echo "FAIL: BUILD_SCOPE 只能是 k1、k2、k2d、k2k、k2e、k2s、k2es、k2p、k2esp、k2es-knox、k2esp-knox 或 all（实际 ${BUILD_SCOPE:-all}）"; exit 1 ;;
+    echo "FAIL: BUILD_SCOPE 只能是 k1、k2、k2d、k2k、k2e、k2s、k2es、k2p、k2esp、k2es-knox、k2esp-knox、k2es-knox-189 或 all（实际 ${BUILD_SCOPE:-all}）"; exit 1 ;;
 esac
 
 # ---------- 7. 打包（规格 §8，M7/M8） ----------
@@ -1273,6 +1287,12 @@ elif [ "${BUILD_SCOPE:-all}" = "k2esp-knox" ]; then
   # 不改仓库里的 anykernel.sh；其他包仍用各自的串）。
   sed -i 's|^kernel.string=.*|kernel.string=SM-S918B 5.15.178-android13-8-31998796-abS918BXXS8EZA1 + SukiSU builtin + SUSFS + K2ESP-Knox 去三星安全版|' anykernel3/anykernel.sh
   grep -q "K2ESP-Knox 去三星安全版" anykernel3/anykernel.sh || { echo "FAIL: anykernel.sh 的 kernel.string 没改成 K2ESP-Knox 去三星安全版"; exit 1; }
+elif [ "${BUILD_SCOPE:-all}" = "k2es-knox-189" ]; then
+  TAGS="k2es-knox-189"
+  # K2ES-Knox-189 包的 kernel.string 与 209 版相同（K2ES-Knox 去三星安全版），
+  # 版本区分靠 zip 文件名里的 5.15.189。
+  sed -i 's|^kernel.string=.*|kernel.string=SM-S918B 5.15.178-android13-8-31998796-abS918BXXS8EZA1 + SukiSU builtin + SUSFS + K2ES-Knox 去三星安全版|' anykernel3/anykernel.sh
+  grep -q "K2ES-Knox 去三星安全版" anykernel3/anykernel.sh || { echo "FAIL: anykernel.sh 的 kernel.string 没改成 K2ES-Knox 去三星安全版"; exit 1; }
 else
   TAGS="k1 k2 k3"
 fi
@@ -1297,6 +1317,8 @@ for tag in $TAGS; do
     OUT="SM918B-SUSFS-K2ES-Knox-5.15.$KERNEL_VERSION-android13.zip"
   elif [ "$tag" = "k2esp-knox" ]; then
     OUT="SM918B-SUSFS-K2ESP-Knox-5.15.$KERNEL_VERSION-android13.zip"
+  elif [ "$tag" = "k2es-knox-189" ]; then
+    OUT="SM918B-SUSFS-K2ES-Knox-5.15.$KERNEL_VERSION-android13.zip"
   else
     OUT="SM918B-SUSFS-K${tag#k}-5.15.$KERNEL_VERSION-android13.zip"
   fi
@@ -1378,6 +1400,12 @@ elif [ "${BUILD_SCOPE:-all}" = "k2esp-knox" ]; then
 # 注意：这里的 Image-k2esp-knox 是打过补丁的 oImage（patch_kp 已替换），SHA256SUMS 里记的就是打过补丁的 Image。
 diff -u "$ROOT/configs/k1-209-baseline.config" "config-k2esp-knox-$KERNEL_VERSION.txt" || true
 (cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K2ESP-Knox-5.15.$KERNEL_VERSION-android13.zip" "Image-k2esp-knox-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
+ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
+elif [ "${BUILD_SCOPE:-all}" = "k2es-knox-189" ]; then
+# k2es-knox-189 单编：把 K2ES-Knox-189 配置与 189 的 K1 基线逐行打出来（人眼复核：只能是 CONFIG_KPM + CONFIG_WQ_POWER_EFFICIENT_DEFAULT + CONFIG_EDAC + SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS + 驱动换代的 KSU 符号），
+# 再对 K2ES-Knox-189 的 zip 和 Image 做 SHA256SUMS。注意：基线必须是 k1-189-baseline.config，不能用 209 基线。
+diff -u "$ROOT/configs/k1-189-baseline.config" "config-k2es-knox-189-$KERNEL_VERSION.txt" || true
+(cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K2ES-Knox-5.15.$KERNEL_VERSION-android13.zip" "Image-k2es-knox-189-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
 ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
 else
 (cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K1-5.15.$KERNEL_VERSION-android13.zip" "Image-k1-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
