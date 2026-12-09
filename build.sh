@@ -639,13 +639,18 @@ s = open(p).read()
 # showmem 用 if (__ratelimit...) 作上下文，showstate_blocked 用 show_mem 作上下文，两处才唯一。
 # 注意：showmem 的调用是 if (__ratelimit(...)) 的无大括号体，#ifdef 必须把 if 这一行也包进去，
 # 否则 SEC_MM 关掉时只剩一个光秃秃的 if，后边没语句，编译报 expected statement（Run #54 就是这么死的）。
+# 还要注意：showmem_rs 这个变量只在 if 里用，if 被包进去以后变量就没人用了，-Werror 会把它当错误
+# （Run #55 就是这么死的），所以定义那行也要一起包进去。
 a1 = "extern void mm_debug_dump_tasks(void);\n"
+a4 = "\tstatic DEFINE_RATELIMIT_STATE(showmem_rs, DEFAULT_RATELIMIT_INTERVAL, 1);\n"
 a3 = "\tif (__ratelimit(&showmem_rs))\n\t\tmm_debug_dump_tasks();\n"
 a2 = "\tshow_mem(0, NULL);\n\tmm_debug_dump_tasks();\n"
 assert s.count(a1) == 1, "sysrq extern anchor not unique"
+assert s.count(a4) == 1, "sysrq showmem_rs anchor not unique"
 assert s.count(a3) == 1, "sysrq showmem anchor not unique"
 assert s.count(a2) == 1, "sysrq showstate_blocked anchor not unique"
 s = s.replace(a1, "#ifdef CONFIG_SEC_MM\n" + a1 + "#endif /* CONFIG_SEC_MM */\n", 1)
+s = s.replace(a4, "#ifdef CONFIG_SEC_MM\n" + a4 + "#endif /* CONFIG_SEC_MM */\n", 1)
 s = s.replace(a3, "#ifdef CONFIG_SEC_MM\n\tif (__ratelimit(&showmem_rs))\n\t\tmm_debug_dump_tasks();\n#endif /* CONFIG_SEC_MM */\n", 1)
 s = s.replace(a2, "\tshow_mem(0, NULL);\n#ifdef CONFIG_SEC_MM\n\tmm_debug_dump_tasks();\n#endif /* CONFIG_SEC_MM */\n", 1)
 open(p, "w").write(s)
