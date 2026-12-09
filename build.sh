@@ -620,6 +620,38 @@ EOF_FSYNC_PY
   grep -q "static bool fsync_enabled = true;" "$f" || { echo "FAIL: fsync 开关默认值不是 true，停止"; exit 1; }
   echo "Fsync 开关：fs/sync.c 已加 fsync_enabled（默认 true=开，安全）"
 }
+# SEC_MM sysrq 守卫（K2ES-Knox-189 专用，2026-12-09，Run #53 链接失败修复）：
+# mm_debug_dump_tasks() 只定义在 mm/sec_mm/dump_tasks.c 里（CONFIG_SEC_MM 的一部分），
+# 但三星改过的 drivers/tty/sysrq.c 无条件调用它（extern 声明 + 2 处调用：showstate_blocked、
+# showmem）。关掉 CONFIG_SEC_MM（三项 Knox 之一）后定义没了，链接报 undefined symbol。
+# 修法：把声明和两处调用都用 #ifdef CONFIG_SEC_MM 包住。SEC_MM 关掉时 sysrq 的 showstate/showmem
+# 照常工作（show_state/show_mem 还在），只是少了 SEC_MM 那份额外的任务 dump。
+# 209 不触发这个问题（它的 sysrq.c 不同），所以这个守卫只在 189 分支调用，不动能正常工作的 209 路径。
+apply_secmm_sysrq_guard_189() {
+  local f="drivers/tty/sysrq.c"
+  grep -q "mm_debug_dump_tasks" "$f" || { echo "sysrq.c 里没有 mm_debug_dump_tasks，无需打补丁，跳过"; return 0; }
+  grep -q "CONFIG_SEC_MM" "$f" && { echo "FAIL: $f 里已有 CONFIG_SEC_MM，重复打补丁，停止"; exit 1; }
+  python3 - "$f" <<'EOF_SECMM_SYSRQ_PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+# 三个锚点先一起计数（都必须恰好 1 次），再依次替换，避免替换后新文本干扰后边的计数。
+# showmem 用 if (__ratelimit...) 作上下文，showstate_blocked 用 show_mem 作上下文，两处才唯一。
+a1 = "extern void mm_debug_dump_tasks(void);\n"
+a3 = "\tif (__ratelimit(&showmem_rs))\n\t\tmm_debug_dump_tasks();\n"
+a2 = "\tshow_mem(0, NULL);\n\tmm_debug_dump_tasks();\n"
+assert s.count(a1) == 1, "sysrq extern anchor not unique"
+assert s.count(a3) == 1, "sysrq showmem anchor not unique"
+assert s.count(a2) == 1, "sysrq showstate_blocked anchor not unique"
+s = s.replace(a1, "#ifdef CONFIG_SEC_MM\n" + a1 + "#endif /* CONFIG_SEC_MM */\n", 1)
+s = s.replace(a3, "\tif (__ratelimit(&showmem_rs))\n#ifdef CONFIG_SEC_MM\n\t\tmm_debug_dump_tasks();\n#endif /* CONFIG_SEC_MM */\n", 1)
+s = s.replace(a2, "\tshow_mem(0, NULL);\n#ifdef CONFIG_SEC_MM\n\tmm_debug_dump_tasks();\n#endif /* CONFIG_SEC_MM */\n", 1)
+open(p, "w").write(s)
+print("sysrq.c SEC_MM guard added")
+EOF_SECMM_SYSRQ_PY
+  grep -q "CONFIG_SEC_MM" "$f" || { echo "FAIL: sysrq.c 打完后找不到 CONFIG_SEC_MM，停止"; exit 1; }
+  echo "SEC_MM sysrq 守卫：drivers/tty/sysrq.c 里的 mm_debug_dump_tasks 已用 #ifdef CONFIG_SEC_MM 包住（SEC_MM 关掉时不再链接它）"
+}
 apply_tuning_k2esp_knox() {
   # K2ESP-Knox（去三星安全三合一版，2026-12-08，用户要求）：K2ESP + 关掉三个三星安全相关配置。
   # 先调 apply_tuning_k2esp()（开 KPM + 开 WQ_POWER_EFFICIENT_DEFAULT + 关 EDAC + sed 加 avd.seqno = 1），
@@ -1147,6 +1179,7 @@ case "${BUILD_SCOPE:-all}" in
     enable_susfs_base
     set_version_string
     apply_tuning_k2es_knox
+    apply_secmm_sysrq_guard_189
     build_one "k2es-knox-189"
     [ -f "$ROOT/configs/k1-189-baseline.config" ] || { echo "FAIL: 找不到 K1-189 基线配置 $ROOT/configs/k1-189-baseline.config"; exit 1; }
     guard_k2es_knox_config "$ROOT/configs/k1-189-baseline.config" "$WORKDIR/config-k2es-knox-189-$KERNEL_VERSION.txt"
