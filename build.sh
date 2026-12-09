@@ -745,13 +745,17 @@ EOF_PEWQ_PY
 }
 # v2 通用配置（189v2 与 209v2 都做）：BBRv1 网络拥塞控制。
 # 189/209 基线都没有 BBR（只有 CUBIC），TCP_CONG_ADVANCED 也没开；NET_SCH_FQ=y 两边都有，不动。
-# 先开 TCP_CONG_ADVANCED（BBR 在它的 if 块里，不开选不上），再加 TCP_CONG_BBR=m，
-# 默认拥塞控制改成 bbr。运行时可用 sysctl 换回 cubic，不用重刷。
+# BBR 必须是 y（编进内核）不能是 m：Kconfig 里 DEFAULT_BBR 选项要求 TCP_CONG_BBR=y，
+# BBR=m 时默认拥塞控制根本选不了 bbr；而且 DEFAULT_TCP_CONG 是从 DEFAULT_* 选项推导出来的字符串，
+# 直接 --set-str 写 "bbr" 会被 make defconfig/olddefconfig 改回 cubic（Run #60 已证实）。
+# 所以正确做法是选 DEFAULT_BBR=y（同时关掉 DEFAULT_CUBIC，保证选项唯一），
+# DEFAULT_TCP_CONG 就会自动变成 bbr。运行时可用 sysctl 换回 cubic，不用重刷。
 apply_v2_config_common() {
   ./scripts/config --file "$CFG" --enable TCP_CONG_ADVANCED || { echo "FAIL: 开不了 CONFIG_TCP_CONG_ADVANCED"; exit 1; }
-  ./scripts/config --file "$CFG" --module TCP_CONG_BBR || { echo "FAIL: 加不了 CONFIG_TCP_CONG_BBR=m"; exit 1; }
-  ./scripts/config --file "$CFG" --set-str DEFAULT_TCP_CONG "bbr" || { echo "FAIL: 默认拥塞控制改不成 bbr"; exit 1; }
-  echo "v2 通用配置：TCP_CONG_ADVANCED=y、TCP_CONG_BBR=m、DEFAULT_TCP_CONG=bbr"
+  ./scripts/config --file "$CFG" --enable TCP_CONG_BBR || { echo "FAIL: 加不了 CONFIG_TCP_CONG_BBR=y"; exit 1; }
+  ./scripts/config --file "$CFG" --enable DEFAULT_BBR || { echo "FAIL: 默认拥塞控制选不了 BBR"; exit 1; }
+  ./scripts/config --file "$CFG" --disable DEFAULT_CUBIC || { echo "FAIL: 默认拥塞控制关不掉 CUBIC"; exit 1; }
+  echo "v2 通用配置：TCP_CONG_ADVANCED=y、TCP_CONG_BBR=y、DEFAULT_BBR=y（DEFAULT_TCP_CONG 自动变成 bbr）"
 }
 # v2 189 专属配置（209 已有这三项，不用重复做）：TMPFS_XATTR 开、PM_DEBUG 关、命令行 kasan 改 off。
 # PM_SLEEP_DEBUG 是 def_bool y 且 depends on PM_DEBUG，PM_DEBUG 关掉后它自动消失；这里显式再关一次，求稳。
@@ -769,7 +773,8 @@ apply_v2_config_189() {
 guard_v2_extra() {
   local cfg="$1" ver="$2"
   grep -q "^CONFIG_TCP_CONG_ADVANCED=y" "$cfg" || { echo "FAIL: v2 里没有 CONFIG_TCP_CONG_ADVANCED=y"; exit 1; }
-  grep -q "^CONFIG_TCP_CONG_BBR=m" "$cfg" || { echo "FAIL: v2 里没有 CONFIG_TCP_CONG_BBR=m"; exit 1; }
+  grep -q "^CONFIG_TCP_CONG_BBR=y" "$cfg" || { echo "FAIL: v2 里没有 CONFIG_TCP_CONG_BBR=y"; exit 1; }
+  grep -q "^CONFIG_DEFAULT_BBR=y" "$cfg" || { echo "FAIL: v2 里没有 CONFIG_DEFAULT_BBR=y"; exit 1; }
   grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr"' "$cfg" || { echo "FAIL: v2 里 DEFAULT_TCP_CONG 不是 bbr"; exit 1; }
   if [ "$ver" = "189" ]; then
     grep -q "^CONFIG_TMPFS_XATTR=y" "$cfg" || { echo "FAIL: v2-189 里没有 CONFIG_TMPFS_XATTR=y"; exit 1; }
@@ -1083,7 +1088,7 @@ guard_k2esp_config() {
 # 差异只能是 KPM + WQ_POWER_EFFICIENT_DEFAULT + EDAC + 上面三项（+ 驱动换代的 KSU 符号）。
 guard_k2es_knox_config() {
   local base="$1" new="$2"
-  echo "== K2ES-Knox 守卫：除 SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 外三星配置 0 改动，SLUB/SCHED/DEBUG_KERNEL 不动，AUDIT 不动（AUDITSYSCALL 保持 y），差异只能是 KPM + WQ_POWER_EFFICIENT_DEFAULT + EDAC + 上面三项 + CPU_IDLE_GOV_MENU/TEO + BOEFFLA_WL_BLOCKER + v2 项（TMPFS_XATTR/PM_DEBUG/PM_SLEEP_DEBUG/CMDLINE/TCP_CONG_*/DEFAULT_TCP_CONG/DEFAULT_CUBIC/DEFAULT_RENO/PM_ADVANCED_DEBUG/PM_TEST_SUSPEND/DPM_WATCHDOG）（+ 驱动换代的 KSU 符号） =="
+  echo "== K2ES-Knox 守卫：除 SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 外三星配置 0 改动，SLUB/SCHED/DEBUG_KERNEL 不动，AUDIT 不动（AUDITSYSCALL 保持 y），差异只能是 KPM + WQ_POWER_EFFICIENT_DEFAULT + EDAC + 上面三项 + CPU_IDLE_GOV_MENU/TEO + BOEFFLA_WL_BLOCKER + v2 项（TMPFS_XATTR/PM_DEBUG/PM_SLEEP_DEBUG/CMDLINE/TCP_CONG_*/DEFAULT_TCP_CONG/DEFAULT_CUBIC/DEFAULT_RENO/DEFAULT_BBR/PM_ADVANCED_DEBUG/PM_TEST_SUSPEND/DPM_WATCHDOG）（+ 驱动换代的 KSU 符号） =="
   for p in CONFIG_SEC_ CONFIG_SAMSUNG_ CONFIG_KNOX_; do
     if ! diff <(grep "^$p" "$base" | grep -v -e '^CONFIG_SEC_MM=' -e '^CONFIG_SAMSUNG_BINDER_MONITOR=' -e '^CONFIG_SAMSUNG_FREECESS=' | sort) <(grep "^$p" "$new" | grep -v -e '^CONFIG_SEC_MM=' -e '^CONFIG_SAMSUNG_BINDER_MONITOR=' -e '^CONFIG_SAMSUNG_FREECESS=' | sort) >/dev/null; then
       echo "FAIL: $p 在 K1→K2ES-Knox 间变了（除 SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 外三星配置不许动），停止"; diff <(grep "^$p" "$base" | grep -v -e '^CONFIG_SEC_MM=' -e '^CONFIG_SAMSUNG_BINDER_MONITOR=' -e '^CONFIG_SAMSUNG_FREECESS=' | sort) <(grep "^$p" "$new" | grep -v -e '^CONFIG_SEC_MM=' -e '^CONFIG_SAMSUNG_BINDER_MONITOR=' -e '^CONFIG_SAMSUNG_FREECESS=' | sort) | head -20; exit 1
@@ -1098,9 +1103,9 @@ guard_k2es_knox_config() {
     a=$(grep "^$s=" "$base" || grep "^# $s is not set" "$base" || echo "$s=missing"); b=$(grep "^$s=" "$new" || grep "^# $s is not set" "$new" || echo "$s=missing")
     [ "$a" = "$b" ] || { echo "FAIL: $s 变了（$a → $b），K2ES-Knox 不许动 SLUB/SCHED/DEBUG_KERNEL，停止"; exit 1; }
   done
-  # 严格差异检查：去掉驱动换代的 CONFIG_KSU_* 行之后，剩下的差异只能是 KPM、WQ_POWER_EFFICIENT_DEFAULT、EDAC（含 EDAC 的子选项）+ SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 三项 + CPU_IDLE_GOV_MENU/TEO + BOEFFLA_WL_BLOCKER + v2 项（TMPFS_XATTR、PM_DEBUG、PM_SLEEP_DEBUG、CMDLINE、TCP_CONG_* 全部、DEFAULT_TCP_CONG、DEFAULT_CUBIC、DEFAULT_RENO、PM_DEBUG 依赖项 PM_ADVANCED_DEBUG/PM_TEST_SUSPEND/DPM_WATCHDOG，2026-12-09 v2 加；开 TCP_CONG_ADVANCED 后 olddefconfig 会自动把 BIC/WESTWOOD/HTCP 等其他拥塞算法开成模块、并改 DEFAULT_CUBIC/DEFAULT_RENO，都是同一处改动的连带结果；关 PM_DEBUG 后其依赖项 PM_ADVANCED_DEBUG/PM_TEST_SUSPEND/DPM_WATCHDOG 会从 .config 里消失，也是同一处改动的连带结果，Run #57/#58 证明必须放行）。
-  extra=$(diff "$base" "$new" | grep -E '^[<>]' | grep -v 'CONFIG_KSU' | grep -v '^[<>] # CONFIG_KPM is not set' | grep -v '^[<>] CONFIG_KPM=' | grep -v '^[<>] # CONFIG_WQ_POWER_EFFICIENT_DEFAULT is not set' | grep -v '^[<>] CONFIG_WQ_POWER_EFFICIENT_DEFAULT=' | grep -v '^[<>] CONFIG_EDAC=' | grep -v '^[<>] # CONFIG_EDAC is not set' | grep -v 'CONFIG_EDAC_' | grep -v '^[<>] CONFIG_SEC_MM=' | grep -v '^[<>] # CONFIG_SEC_MM is not set' | grep -v '^[<>] CONFIG_SAMSUNG_BINDER_MONITOR=' | grep -v '^[<>] # CONFIG_SAMSUNG_BINDER_MONITOR is not set' | grep -v '^[<>] CONFIG_SAMSUNG_FREECESS=' | grep -v '^[<>] # CONFIG_SAMSUNG_FREECESS is not set' | grep -v '^[<>] CONFIG_CPU_IDLE_GOV_MENU=' | grep -v '^[<>] # CONFIG_CPU_IDLE_GOV_MENU is not set' | grep -v '^[<>] CONFIG_CPU_IDLE_GOV_TEO=' | grep -v '^[<>] # CONFIG_CPU_IDLE_GOV_TEO is not set' | grep -v '^[<>] CONFIG_BOEFFLA_WL_BLOCKER=' | grep -v '^[<>] # CONFIG_BOEFFLA_WL_BLOCKER is not set' | grep -v '^[<>] CONFIG_TMPFS_XATTR=' | grep -v '^[<>] # CONFIG_TMPFS_XATTR is not set' | grep -v '^[<>] CONFIG_PM_DEBUG=' | grep -v '^[<>] # CONFIG_PM_DEBUG is not set' | grep -v '^[<>] CONFIG_PM_SLEEP_DEBUG=' | grep -v '^[<>] # CONFIG_PM_SLEEP_DEBUG is not set' | grep -v '^[<>] CONFIG_CMDLINE=' | grep -v 'CONFIG_TCP_CONG_' | grep -v '^[<>] CONFIG_DEFAULT_TCP_CONG=' | grep -v '^[<>] CONFIG_DEFAULT_CUBIC=' | grep -v '^[<>] # CONFIG_DEFAULT_CUBIC is not set' | grep -v '^[<>] CONFIG_DEFAULT_RENO=' | grep -v '^[<>] # CONFIG_DEFAULT_RENO is not set' | grep -v '^[<>] CONFIG_PM_ADVANCED_DEBUG=' | grep -v '^[<>] # CONFIG_PM_ADVANCED_DEBUG is not set' | grep -v '^[<>] CONFIG_PM_TEST_SUSPEND=' | grep -v '^[<>] # CONFIG_PM_TEST_SUSPEND is not set' | grep -v '^[<>] CONFIG_DPM_WATCHDOG=' | grep -v '^[<>] # CONFIG_DPM_WATCHDOG is not set' || true)
-  [ -z "$extra" ] || { echo "FAIL: K1→K2ES-Knox 间除了 KPM/WQ_POWER_EFFICIENT_DEFAULT/EDAC/SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS/CPU_IDLE_GOV_MENU/TEO/BOEFFLA_WL_BLOCKER/TMPFS_XATTR/PM_DEBUG/PM_SLEEP_DEBUG/CMDLINE/TCP_CONG_*/DEFAULT_TCP_CONG/DEFAULT_CUBIC/DEFAULT_RENO/PM_ADVANCED_DEBUG/PM_TEST_SUSPEND/DPM_WATCHDOG（和驱动换代的 KSU 符号）还有其他变化，停止"; echo "$extra" | head -20; exit 1; }
+  # 严格差异检查：去掉驱动换代的 CONFIG_KSU_* 行之后，剩下的差异只能是 KPM、WQ_POWER_EFFICIENT_DEFAULT、EDAC（含 EDAC 的子选项）+ SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS 三项 + CPU_IDLE_GOV_MENU/TEO + BOEFFLA_WL_BLOCKER + v2 项（TMPFS_XATTR、PM_DEBUG、PM_SLEEP_DEBUG、CMDLINE、TCP_CONG_* 全部、DEFAULT_TCP_CONG、DEFAULT_CUBIC、DEFAULT_RENO、DEFAULT_BBR、PM_DEBUG 依赖项 PM_ADVANCED_DEBUG/PM_TEST_SUSPEND/DPM_WATCHDOG，2026-12-09 v2 加；开 TCP_CONG_ADVANCED 后 olddefconfig 会自动把 BIC/WESTWOOD/HTCP 等其他拥塞算法开成模块、并改 DEFAULT_CUBIC/DEFAULT_RENO，都是同一处改动的连带结果；关 PM_DEBUG 后其依赖项 PM_ADVANCED_DEBUG/PM_TEST_SUSPEND/DPM_WATCHDOG 会从 .config 里消失，也是同一处改动的连带结果；BBR 编进内核（y）后 DEFAULT_BBR=y 是新增行，Run #57/#58/#60 证明必须放行）。
+  extra=$(diff "$base" "$new" | grep -E '^[<>]' | grep -v 'CONFIG_KSU' | grep -v '^[<>] # CONFIG_KPM is not set' | grep -v '^[<>] CONFIG_KPM=' | grep -v '^[<>] # CONFIG_WQ_POWER_EFFICIENT_DEFAULT is not set' | grep -v '^[<>] CONFIG_WQ_POWER_EFFICIENT_DEFAULT=' | grep -v '^[<>] CONFIG_EDAC=' | grep -v '^[<>] # CONFIG_EDAC is not set' | grep -v 'CONFIG_EDAC_' | grep -v '^[<>] CONFIG_SEC_MM=' | grep -v '^[<>] # CONFIG_SEC_MM is not set' | grep -v '^[<>] CONFIG_SAMSUNG_BINDER_MONITOR=' | grep -v '^[<>] # CONFIG_SAMSUNG_BINDER_MONITOR is not set' | grep -v '^[<>] CONFIG_SAMSUNG_FREECESS=' | grep -v '^[<>] # CONFIG_SAMSUNG_FREECESS is not set' | grep -v '^[<>] CONFIG_CPU_IDLE_GOV_MENU=' | grep -v '^[<>] # CONFIG_CPU_IDLE_GOV_MENU is not set' | grep -v '^[<>] CONFIG_CPU_IDLE_GOV_TEO=' | grep -v '^[<>] # CONFIG_CPU_IDLE_GOV_TEO is not set' | grep -v '^[<>] CONFIG_BOEFFLA_WL_BLOCKER=' | grep -v '^[<>] # CONFIG_BOEFFLA_WL_BLOCKER is not set' | grep -v '^[<>] CONFIG_TMPFS_XATTR=' | grep -v '^[<>] # CONFIG_TMPFS_XATTR is not set' | grep -v '^[<>] CONFIG_PM_DEBUG=' | grep -v '^[<>] # CONFIG_PM_DEBUG is not set' | grep -v '^[<>] CONFIG_PM_SLEEP_DEBUG=' | grep -v '^[<>] # CONFIG_PM_SLEEP_DEBUG is not set' | grep -v '^[<>] CONFIG_CMDLINE=' | grep -v 'CONFIG_TCP_CONG_' | grep -v '^[<>] CONFIG_DEFAULT_TCP_CONG=' | grep -v '^[<>] CONFIG_DEFAULT_CUBIC=' | grep -v '^[<>] # CONFIG_DEFAULT_CUBIC is not set' | grep -v '^[<>] CONFIG_DEFAULT_RENO=' | grep -v '^[<>] # CONFIG_DEFAULT_RENO is not set' | grep -v '^[<>] CONFIG_DEFAULT_BBR=' | grep -v '^[<>] # CONFIG_DEFAULT_BBR is not set' | grep -v '^[<>] CONFIG_PM_ADVANCED_DEBUG=' | grep -v '^[<>] # CONFIG_PM_ADVANCED_DEBUG is not set' | grep -v '^[<>] CONFIG_PM_TEST_SUSPEND=' | grep -v '^[<>] # CONFIG_PM_TEST_SUSPEND is not set' | grep -v '^[<>] CONFIG_DPM_WATCHDOG=' | grep -v '^[<>] # CONFIG_DPM_WATCHDOG is not set' || true)
+  [ -z "$extra" ] || { echo "FAIL: K1→K2ES-Knox 间除了 KPM/WQ_POWER_EFFICIENT_DEFAULT/EDAC/SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS/CPU_IDLE_GOV_MENU/TEO/BOEFFLA_WL_BLOCKER/TMPFS_XATTR/PM_DEBUG/PM_SLEEP_DEBUG/CMDLINE/TCP_CONG_*/DEFAULT_TCP_CONG/DEFAULT_CUBIC/DEFAULT_RENO/DEFAULT_BBR/PM_ADVANCED_DEBUG/PM_TEST_SUSPEND/DPM_WATCHDOG（和驱动换代的 KSU 符号）还有其他变化，停止"; echo "$extra" | head -20; exit 1; }
   grep -q "^CONFIG_KPM=y" "$new" || { echo "FAIL: K2ES-Knox 里没有 CONFIG_KPM=y"; exit 1; }
   grep -q "^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y" "$new" || { echo "FAIL: K2ES-Knox 里没有 CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y"; exit 1; }
   grep -q "^# CONFIG_EDAC is not set" "$new" || { echo "FAIL: K2ES-Knox 里 CONFIG_EDAC 没关掉"; exit 1; }
@@ -1313,7 +1318,7 @@ case "${BUILD_SCOPE:-all}" in
   k2es-knox-189v2)
     # K2ES-Knox-189v2：189 版 v2（2026-12-09，用户已过目清单）：k2es-knox-189 的 9 项 + v2 新增项——
     # PEWQ 三组补丁（b337d71 + 19a5ac1 + a7806dd 修正版，21 文件 35 行）+ Boeffla 名单加 qcom_rx_wakelock +
-    # BBRv1（TCP_CONG_ADVANCED=y、TCP_CONG_BBR=m、DEFAULT_TCP_CONG=bbr）+ TMPFS_XATTR=y +
+    # BBRv1（TCP_CONG_ADVANCED=y、TCP_CONG_BBR=y、DEFAULT_BBR=y、DEFAULT_TCP_CONG=bbr）+ TMPFS_XATTR=y +
     # PM_DEBUG/PM_SLEEP_DEBUG 关 + CMDLINE kasan 改 off。MENU 恢复默认，TEO 只编进内核不用。
     # 189 专属：sysrq SEC_MM 守卫（apply_secmm_sysrq_guard_189）仍要打；守卫基线用 k1-189。
     enable_susfs_base
@@ -1613,13 +1618,13 @@ diff -u "$ROOT/configs/k1-189-baseline.config" "config-k2es-knox-189-$KERNEL_VER
 (cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K2ES-Knox-5.15.$KERNEL_VERSION-android13.zip" "Image-k2es-knox-189-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
 ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
 elif [ "${BUILD_SCOPE:-all}" = "k2es-knox-189v2" ]; then
-# k2es-knox-189v2 单编：把 189v2 配置与 189 的 K1 基线逐行打出来（人眼复核：只能是 CONFIG_KPM + CONFIG_WQ_POWER_EFFICIENT_DEFAULT + CONFIG_EDAC + SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS + v2 项 TMPFS_XATTR/PM_DEBUG/PM_SLEEP_DEBUG/CMDLINE/TCP_CONG_*/DEFAULT_TCP_CONG/DEFAULT_CUBIC + 驱动换代的 KSU 符号），
+# k2es-knox-189v2 单编：把 189v2 配置与 189 的 K1 基线逐行打出来（人眼复核：只能是 CONFIG_KPM + CONFIG_WQ_POWER_EFFICIENT_DEFAULT + CONFIG_EDAC + SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS + v2 项 TMPFS_XATTR/PM_DEBUG/PM_SLEEP_DEBUG/CMDLINE/TCP_CONG_*/DEFAULT_TCP_CONG/DEFAULT_CUBIC/DEFAULT_RENO/DEFAULT_BBR + 驱动换代的 KSU 符号），
 # 再对 189v2 的 zip 和 Image 做 SHA256SUMS。注意：基线必须是 k1-189-baseline.config，不能用 209 基线。
 diff -u "$ROOT/configs/k1-189-baseline.config" "config-k2es-knox-189v2-$KERNEL_VERSION.txt" || true
 (cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K2ES-Knox-v2-5.15.$KERNEL_VERSION-android13.zip" "Image-k2es-knox-189v2-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
 ls -lh "$WORKDIR"/*.zip "$WORKDIR"/config-*-"$KERNEL_VERSION".txt "$WORKDIR"/build-*-"$KERNEL_VERSION".log "$WORKDIR"/SHA256SUMS-"$KERNEL_VERSION"
 elif [ "${BUILD_SCOPE:-all}" = "k2es-knox-209v2" ]; then
-# k2es-knox-209v2 单编：把 209v2 配置与 209 的 K1 基线逐行打出来（人眼复核：只能是 CONFIG_KPM + CONFIG_WQ_POWER_EFFICIENT_DEFAULT + CONFIG_EDAC + SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS + v2 项 TCP_CONG_*/DEFAULT_TCP_CONG/DEFAULT_CUBIC + 驱动换代的 KSU 符号；TMPFS_XATTR/PM_DEBUG/CMDLINE 在 209 基线里已有，不算新增），
+# k2es-knox-209v2 单编：把 209v2 配置与 209 的 K1 基线逐行打出来（人眼复核：只能是 CONFIG_KPM + CONFIG_WQ_POWER_EFFICIENT_DEFAULT + CONFIG_EDAC + SEC_MM/SAMSUNG_BINDER_MONITOR/SAMSUNG_FREECESS + v2 项 TCP_CONG_*/DEFAULT_TCP_CONG/DEFAULT_CUBIC/DEFAULT_RENO/DEFAULT_BBR + 驱动换代的 KSU 符号；TMPFS_XATTR/PM_DEBUG/CMDLINE 在 209 基线里已有，不算新增），
 # 再对 209v2 的 zip 和 Image 做 SHA256SUMS。
 diff -u "$ROOT/configs/k1-209-baseline.config" "config-k2es-knox-209v2-$KERNEL_VERSION.txt" || true
 (cd "$WORKDIR" && sha256sum "SM918B-SUSFS-K2ES-Knox-v2-5.15.$KERNEL_VERSION-android13.zip" "Image-k2es-knox-209v2-$KERNEL_VERSION" > "SHA256SUMS-$KERNEL_VERSION")
